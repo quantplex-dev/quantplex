@@ -1,0 +1,35 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "quantplex"
+version = "0.0.1"
+description = "Quantplex (qpx): conventions and checks for quantitative finance in Python. Early placeholder release."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Maurizio Attisani" }]
+keywords = ["quantitative finance", "quant", "finance", "risk", "trading"]
+classifiers = [
+    "Development Status :: 1 - Planning",
+    "Intended Audience :: Financial and Insurance Industry",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Office/Business :: Financial",
+]
+
+[project.urls]
+Homepage = "https://quantplex.org"
+Documentation = "https://quantplex.dev"
+Source = "https://github.com/quantplex-dev/quantplex"
+
+[tool.hatch.build.targets.wheel]
+core-metadata-version = "2.4"
+packages = ["src/quantplex"]
+
+[tool.hatch.build.targets.sdist]
+core-metadata-version = "2.4"
+include = ["src", "README.md", "LICENSE", "pyproject.toml"]
