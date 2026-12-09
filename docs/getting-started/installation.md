@@ -4,7 +4,7 @@
 ```{doctest}
 >>> import quantplex as qpx
 >>> qpx.__version__
-'0.0.1'
+'0.0.2'
 >>> [name for name in dir(qpx) if not name.startswith("_")]
 []
 ```
@@ -38,4 +38,4 @@ sphinx-build -W -b doctest docs docs/_build/doctest
 (installation-status)=
 ## This release
 
-0.0.1 is a placeholder. The only public name is `qpx.__version__`. The conventional import above is the form these pages and the test suite use. See {ref}`conventions` for rules that are planned and not yet code, and {ref}`api` for what autodoc generates from the package.
+0.0.2 is a placeholder. The only public name is `qpx.__version__`. The conventional import above is the form these pages and the test suite use. See {ref}`conventions` for rules that are planned and not yet code, and {ref}`api` for what autodoc generates from the package.

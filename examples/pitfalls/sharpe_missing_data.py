@@ -1,6 +1,6 @@
 """Naive Sharpe ratio when one price is missing.
 
-The figures are pandas and NumPy results. quantplex 0.0.1 has no Sharpe
+The figures are pandas and NumPy results. quantplex 0.0.2 has no Sharpe
 function; this file does not import one.
 
     python examples/pitfalls/sharpe_missing_data.py

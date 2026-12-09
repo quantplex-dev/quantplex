@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "quantplex"
-version = "0.0.1"
-description = "Quantplex (qpx): conventions and checks for quantitative finance in Python. Early placeholder release."
+version = "0.0.2"
+description = "Python for Professional Quants"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
@@ -24,7 +24,7 @@ classifiers = [
 [project.urls]
 Homepage = "https://quantplex.org"
 Documentation = "https://docs.quantplex.org"
-Source = "https://github.com/quantplex-dev/quantplex"
+Repository = "https://github.com/quantplex-dev/quantplex"
 
 [project.optional-dependencies]
 # numpy and pandas are for the docs build and the pitfall example only.

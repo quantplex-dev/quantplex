@@ -8,7 +8,7 @@ import quantplex as qpx
 (calendars-status)=
 ## Status
 
-quantplex 0.0.1 has no calendar or day-count function.
+quantplex 0.0.2 has no calendar or day-count function.
 
 (calendars-planned)=
 ## Planned for 0.1.0

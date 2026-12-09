@@ -10,14 +10,13 @@ import quantplex as qpx
 
 The same notes are in the repository file `CHANGELOG.md`.
 
-(changelog-fixed)=
-### Fixed
+(changelog-0-0-2)=
+## 0.0.2 - 2026-12-09
 
-- Publishing documentation to `gh-pages` authenticates with HTTP Basic `x-access-token`, the header Actions checkout uses. A missing `gh-pages` branch (git exit 2) is still created; any other lookup error stops the job.
-
-- Documentation is built with Sphinx and published at <https://docs.quantplex.org>.
-- Packaging excludes `docs/`, `examples/`, `_build/` trees, and `.github/` from the source distribution. The wheel still contains only the `quantplex` package.
-- The conventional import `import quantplex as qpx` is documented for the next release after the 0.0.1 placeholder.
+- Documentation is built with Sphinx and published at <https://docs.quantplex.org>. The pages use `import quantplex as qpx`.
+- Source distributions exclude `docs/`, `examples/`, `_build/` trees, and `.github/`. The wheel still contains only the `quantplex` package.
+- The package summary is "Python for Professional Quants". Homepage and Documentation URLs are unchanged, and the source link is named Repository (`https://github.com/quantplex-dev/quantplex`).
+- Publishing documentation to `gh-pages` authenticates with HTTP Basic `x-access-token`. A missing `gh-pages` branch (git exit 2) is still created; any other lookup error stops the job.
 
 (changelog-0-0-1)=
 ## 0.0.1

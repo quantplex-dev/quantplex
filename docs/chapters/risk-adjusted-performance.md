@@ -8,7 +8,7 @@ import quantplex as qpx
 (risk-adjusted-performance-status)=
 ## Status
 
-quantplex 0.0.1 does not compute a Sharpe ratio or any other risk-adjusted statistic. `import quantplex as qpx` exposes `qpx.__version__` and nothing else.
+quantplex 0.0.2 does not compute a Sharpe ratio or any other risk-adjusted statistic. `import quantplex as qpx` exposes `qpx.__version__` and nothing else.
 
 (risk-adjusted-performance-planned)=
 ## Planned for 0.1.0
@@ -64,7 +64,7 @@ Skipping NaN, which is the pandas default, shortens the sample and still scales 
 (sharpe-missing-data-planned)=
 ### What QuantPlex does
 
-Nothing yet. 0.0.1 has no Sharpe function, and the example does not import one. The plan, which is not code in this release, is the rule in {ref}`conventions-prices`: reject the bad price with `ValueError` in the first function that receives it, rather than filling or skipping it and then quoting a ratio.
+Nothing yet. 0.0.2 has no Sharpe function, and the example does not import one. The plan, which is not code in this release, is the rule in {ref}`conventions-prices`: reject the bad price with `ValueError` in the first function that receives it, rather than filling or skipping it and then quoting a ratio.
 
 (sharpe-missing-data-reproduce)=
 ### Reproduce

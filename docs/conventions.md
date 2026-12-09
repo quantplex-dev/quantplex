@@ -8,7 +8,7 @@ import quantplex as qpx
 (conventions-status)=
 ## Status
 
-quantplex 0.0.1 implements none of the rules on this page. There is no function to apply them to. They are written down so the first working release has one place to point at, and so other pages can link here instead of repeating them.
+quantplex 0.0.2 implements none of the rules on this page. There is no function to apply them to. They are written down so the first working release has one place to point at, and so other pages can link here instead of repeating them.
 
 (conventions-inputs)=
 ## Inputs

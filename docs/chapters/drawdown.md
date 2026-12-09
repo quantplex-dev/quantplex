@@ -8,7 +8,7 @@ import quantplex as qpx
 (drawdown-status)=
 ## Status
 
-quantplex 0.0.1 has no drawdown function.
+quantplex 0.0.2 has no drawdown function.
 
 (drawdown-planned)=
 ## Planned for 0.1.0
