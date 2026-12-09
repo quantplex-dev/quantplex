@@ -9,5 +9,10 @@
     "version": "latest",
     "url": "https://docs.quantplex.org/latest/",
     "preferred": true
+  },
+  {
+    "name": "0.0.2",
+    "version": "0.0.2",
+    "url": "https://docs.quantplex.org/0.0.2/"
   }
 ]

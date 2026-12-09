@@ -1,0 +1,20 @@
+﻿.. _api-quantplex:
+
+quantplex
+=========
+
+.. currentmodule:: quantplex
+
+.. automodule:: quantplex
+   :no-members:
+
+
+
+
+
+.. _quantplex-version:
+
+__version__
+-----------
+
+.. autodata:: quantplex.__version__
