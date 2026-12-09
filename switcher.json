@@ -1,0 +1,13 @@
+[
+  {
+    "name": "dev",
+    "version": "dev",
+    "url": "https://docs.quantplex.org/dev/"
+  },
+  {
+    "name": "latest",
+    "version": "latest",
+    "url": "https://docs.quantplex.org/latest/",
+    "preferred": true
+  }
+]
