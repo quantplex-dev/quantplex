@@ -8,7 +8,7 @@ import quantplex as qpx
 (positions-and-orders-status)=
 ## Status
 
-quantplex 0.0.1 has no position, order, pre-trade, or option-symbol function.
+quantplex 0.0.2 has no position, order, pre-trade, or option-symbol function.
 
 (positions-and-orders-planned)=
 ## Planned for 0.1.0

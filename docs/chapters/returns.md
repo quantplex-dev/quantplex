@@ -8,7 +8,7 @@ import quantplex as qpx
 (returns-status)=
 ## Status
 
-quantplex 0.0.1 has no function that computes a return.
+quantplex 0.0.2 has no function that computes a return.
 
 (returns-planned)=
 ## Planned for 0.1.0

@@ -24,7 +24,7 @@ def _load_publisher():
 
 
 def test_package_version_is_the_placeholder() -> None:
-    assert qpx.__version__ == "0.0.1"
+    assert qpx.__version__ == "0.0.2"
 
 
 def test_git_auth_header_is_basic_x_access_token() -> None:
@@ -60,7 +60,9 @@ def test_repo_switcher_lists_dev_latest_and_release() -> None:
     versions = [entry["version"] for entry in entries]
     assert "dev" in versions
     assert "latest" in versions
+    assert "0.0.2" in versions
     assert "0.0.1" in versions
+    assert versions.index("0.0.2") < versions.index("0.0.1")
     assert all({"name", "version", "url"} <= set(entry) for entry in entries)
     preferred = [entry for entry in entries if entry.get("preferred")]
     assert len(preferred) == 1
