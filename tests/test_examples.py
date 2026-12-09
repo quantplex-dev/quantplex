@@ -1,0 +1,70 @@
+"""Run examples and check the naive Sharpe claims they assert."""
+
+from __future__ import annotations
+
+import importlib.util
+import math
+import runpy
+from pathlib import Path
+
+import quantplex as qpx
+
+ROOT = Path(__file__).resolve().parents[1]
+EXAMPLES = ROOT / "examples"
+PITFALL = EXAMPLES / "pitfalls" / "sharpe_missing_data.py"
+PAGE = ROOT / "docs" / "chapters" / "risk-adjusted-performance.md"
+
+
+def _load_sharpe():
+    spec = importlib.util.spec_from_file_location("sharpe_missing_data", PITFALL)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {PITFALL}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_examples_run() -> None:
+    scripts = sorted(EXAMPLES.rglob("*.py"))
+    assert scripts, "examples/ has no scripts"
+    for script in scripts:
+        runpy.run_path(str(script), run_name="__main__")
+
+
+def test_sharpe_missing_data_naive_result() -> None:
+    results = _load_sharpe().naive_results()
+    assert results["gap_day"] == "2024-05-20"
+    assert results["filled_min"] == -1.0
+    assert results["filled_has_posinf"]
+    assert math.isnan(results["sharpe_inf_kept"])
+    assert round(results["clean_sharpe"], 3) == 0.443
+    assert round(results["sharpe_inf_dropped"], 3) == -0.936
+    assert round(results["skipped_sharpe"], 3) == 0.381
+    assert results["skipped_count"] == 250
+    assert results["pct_change_nan_count"] == 3
+    assert results["pct_change_nan_positions"] == [0, 100, 101]
+    assert round(results["fillna_return_sharpe"], 3) == 0.379
+    assert results["ffill_gap_return"] == 0.0
+    assert round(results["ffill_sharpe"], 3) == 0.442
+    assert results["quantplex_public_names"] == []
+    assert results["quantplex_version"] == qpx.__version__
+    assert not hasattr(qpx, "sharpe_ratio")
+
+
+def test_pitfall_page_quotes_the_example() -> None:
+    text = PAGE.read_text(encoding="utf-8")
+    assert "(sharpe-missing-data)=" in text
+    for snippet in (
+        "clean Sharpe ratio is 0.443",
+        "minimum return −1.0",
+        "Sharpe ratio of that series is NaN",
+        "falls to −0.936",
+        "returns 0.381",
+        "250 of the 251",
+        "three NaN returns",
+        "Sharpe ratio of 0.379",
+        "exactly 0.0",
+        "Sharpe ratio of 0.442",
+        "2024-05-20",
+    ):
+        assert snippet in text, snippet

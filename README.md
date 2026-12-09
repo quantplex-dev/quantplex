@@ -21,7 +21,7 @@ The first working release will cover the topics of the book's opening chapters: 
 ## Links
 
 - Project and book: <https://quantplex.org>
-- Documentation: <https://quantplex.dev>
+- Documentation: <https://docs.quantplex.org> (source in `docs/`)
 - Source: <https://github.com/quantplex-dev/quantplex>
 
 ## Licence

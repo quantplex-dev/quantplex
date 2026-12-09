@@ -23,8 +23,20 @@ classifiers = [
 
 [project.urls]
 Homepage = "https://quantplex.org"
-Documentation = "https://quantplex.dev"
+Documentation = "https://docs.quantplex.org"
 Source = "https://github.com/quantplex-dev/quantplex"
+
+[project.optional-dependencies]
+# numpy and pandas are for the docs build and the pitfall example only.
+# They are not runtime dependencies of quantplex. The pins match the
+# series used by examples/pitfalls/sharpe_missing_data.py.
+docs = [
+    "sphinx>=8.1",
+    "pydata-sphinx-theme>=0.16",
+    "myst-parser>=4",
+    "numpy==2.5.5",
+    "pandas==3.1.2",
+]
 
 [tool.hatch.build.targets.wheel]
 core-metadata-version = "2.4"
@@ -33,3 +45,4 @@ packages = ["src/quantplex"]
 [tool.hatch.build.targets.sdist]
 core-metadata-version = "2.4"
 include = ["src", "README.md", "LICENSE", "pyproject.toml"]
+exclude = ["docs", "examples", "**/_build", ".github"]
