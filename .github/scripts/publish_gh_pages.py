@@ -12,6 +12,7 @@ rewrite ``switcher.json``, ``CNAME``, and ``.nojekyll`` at the branch root.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -100,13 +101,49 @@ def write_root_files(pages: Path) -> None:
     (pages / "index.html").write_text(root_index_html(pages), encoding="utf-8")
 
 
+def basic_authorization_header(token: str) -> str:
+    """HTTP header value for git, matching actions/checkout.
+
+    GitHub's git HTTPS endpoint accepts Basic auth with username
+    ``x-access-token`` and the token as the password. A Bearer header is
+    not accepted, and git then prompts for a username.
+    """
+    encoded = base64.b64encode(f"x-access-token:{token}".encode()).decode("ascii")
+    return f"AUTHORIZATION: basic {encoded}"
+
+
+def redact_secrets(text: str, token: str) -> str:
+    """Remove the token and the Authorization header from text we might print."""
+    if not text:
+        return ""
+    header = basic_authorization_header(token)
+    encoded = header.removeprefix("AUTHORIZATION: basic ")
+    return text.replace(header, "AUTHORIZATION: basic ***").replace(encoded, "***").replace(token, "***")
+
+
+def git_argv(args: list[str], token: str) -> list[str]:
+    """git invocation with the Basic extraheader. The token is not in the URL."""
+    return ["git", "-c", f"http.extraheader={basic_authorization_header(token)}", *args]
+
+
+def classify_ls_remote(returncode: int) -> str:
+    """Interpret ``git ls-remote --exit-code``.
+
+    Exit 0 means the branch exists. Exit 2 means it does not. Any other
+    status, including 128, is an error and must not be treated as "missing".
+    """
+    if returncode == 0:
+        return "present"
+    if returncode == 2:
+        return "missing"
+    return "error"
+
+
 def _git(args: list[str], *, cwd: Path, token: str) -> subprocess.CompletedProcess[str]:
-    # The token is passed as a git config value so it is not part of a remote URL.
-    command = ["git", "-c", f"http.extraheader=AUTHORIZATION: bearer {token}", *args]
-    completed = subprocess.run(command, cwd=cwd, text=True, capture_output=True)
+    completed = subprocess.run(git_argv(args, token), cwd=cwd, text=True, capture_output=True)
     if completed.returncode != 0:
-        sys.stderr.write(completed.stderr)
-        sys.stderr.write(completed.stdout)
+        sys.stderr.write(redact_secrets(completed.stderr, token))
+        sys.stderr.write(redact_secrets(completed.stdout, token))
         raise SystemExit(f"git failed with status {completed.returncode}")
     return completed
 
@@ -115,20 +152,25 @@ def _checkout_pages(dest: Path, repo: str, token: str) -> None:
     if dest.exists():
         shutil.rmtree(dest)
     probe = subprocess.run(
-        [
-            "git",
-            "-c",
-            f"http.extraheader=AUTHORIZATION: bearer {token}",
-            "ls-remote",
-            "--exit-code",
-            "--heads",
-            f"https://github.com/{repo}.git",
-            "gh-pages",
-        ],
+        git_argv(
+            [
+                "ls-remote",
+                "--exit-code",
+                "--heads",
+                f"https://github.com/{repo}.git",
+                "gh-pages",
+            ],
+            token,
+        ),
         text=True,
         capture_output=True,
     )
-    if probe.returncode == 0:
+    state = classify_ls_remote(probe.returncode)
+    if state == "error":
+        sys.stderr.write(redact_secrets(probe.stderr, token))
+        sys.stderr.write(redact_secrets(probe.stdout, token))
+        raise SystemExit(f"could not inspect gh-pages ({probe.returncode})")
+    if state == "present":
         _git(
             [
                 "clone",
@@ -144,9 +186,6 @@ def _checkout_pages(dest: Path, repo: str, token: str) -> None:
             token=token,
         )
         return
-    if probe.returncode not in {2, 128}:
-        sys.stderr.write(probe.stderr)
-        raise SystemExit(f"could not inspect gh-pages ({probe.returncode})")
     dest.mkdir(parents=True)
     _git(["init", "-b", "gh-pages"], cwd=dest, token=token)
     _git(

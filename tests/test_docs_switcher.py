@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import importlib.util
 import json
 from pathlib import Path
@@ -24,6 +25,34 @@ def _load_publisher():
 
 def test_package_version_is_the_placeholder() -> None:
     assert qpx.__version__ == "0.0.1"
+
+
+def test_git_auth_header_is_basic_x_access_token() -> None:
+    publisher = _load_publisher()
+    token = "ghs_example"
+    header = publisher.basic_authorization_header(token)
+    encoded = base64.b64encode(b"x-access-token:" + token.encode()).decode("ascii")
+    assert header == f"AUTHORIZATION: basic {encoded}"
+    assert "bearer" not in header.lower()
+    assert token not in header
+    argv = publisher.git_argv(["ls-remote", "--exit-code", "https://github.com/example/quantplex.git"], token)
+    assert argv[0] == "git"
+    assert argv[1] == "-c"
+    assert argv[2] == f"http.extraheader={header}"
+    assert token not in " ".join(argv[3:])
+    leaked = f"auth failed {header} token {token}"
+    cleaned = publisher.redact_secrets(leaked, token)
+    assert token not in cleaned
+    assert header not in cleaned
+    assert "bearer" not in " ".join(argv).lower()
+
+
+def test_ls_remote_exit_2_is_missing_and_128_is_an_error() -> None:
+    publisher = _load_publisher()
+    assert publisher.classify_ls_remote(0) == "present"
+    assert publisher.classify_ls_remote(2) == "missing"
+    assert publisher.classify_ls_remote(128) == "error"
+    assert publisher.classify_ls_remote(1) == "error"
 
 
 def test_repo_switcher_lists_dev_latest_and_release() -> None:
