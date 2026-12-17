@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    name: core ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install the package with no extras
+        run: python -m pip install -e . pytest "numpy>=2.0" "pandas>=2.2"
+      - name: Test
+        run: python -m pytest
+
+  risk:
+    name: risk ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install risk and risk-dev
+        run: python -m pip install -e ".[risk,risk-dev]"
+      - name: Test with coverage
+        run: python -m pytest --cov=quantplex --cov-report=term-missing
+      - name: Ruff
+        run: |
+          ruff check .
+          ruff format --check .
+      - name: Mypy
+        run: mypy src
+      - name: Run examples
+        run: |
+          set -euo pipefail
+          shopt -s globstar nullglob
+          scripts=(examples/**/*.py)
+          if [ ${#scripts[@]} -eq 0 ]; then
+            echo "examples/ has no scripts" >&2
+            exit 1
+          fi
+          for script in "${scripts[@]}"; do
+            python "$script"
+          done
+
+  licences:
+    name: licences ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install risk and risk-dev
+        run: python -m pip install -e ".[risk,risk-dev]"
+      - name: Audit risk and risk-dev licences
+        run: python .github/scripts/check_licenses.py
+      - name: Install risk-xcheck where a binary QuantLib wheel exists
+        run: |
+          set -euo pipefail
+          # QuantLib's CPython wheel is cp39-abi3, which pip installs on
+          # CPython 3.11–3.13. There is no cp313-specific wheel. Do not fall
+          # back to a QuantLib source build. If a release drops the abi3
+          # wheel, record that and still audit every package that did install.
+          echo "QuantLib wheel note: cp39-abi3 manylinux (CPython 3.11–3.13); no cp313-specific tag."
+          if python -m pip install --only-binary=QuantLib "QuantLib>=1.38" "py_vollib>=1.0.12" "statsmodels>=0.14"; then
+            echo "risk-xcheck installed on Python ${{ matrix.python-version }}"
+          else
+            echo "risk-xcheck did not install as a set on Python ${{ matrix.python-version }}"
+            python -m pip install "py_vollib>=1.0.12" || echo "py_vollib: not installed"
+            python -m pip install "statsmodels>=0.14" || echo "statsmodels: not installed"
+            python -m pip install --only-binary=QuantLib "QuantLib>=1.38" || echo "QuantLib: no binary wheel for this interpreter"
+          fi
+      - name: Audit again, including any risk-xcheck packages
+        run: python .github/scripts/check_licenses.py

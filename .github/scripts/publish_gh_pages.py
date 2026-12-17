@@ -44,9 +44,7 @@ def version_key(value: str) -> tuple[int, int, int, int, int]:
 
 def release_directories(pages: Path) -> list[str]:
     names = [
-        path.name
-        for path in pages.iterdir()
-        if path.is_dir() and VERSION_RE.fullmatch(path.name)
+        path.name for path in pages.iterdir() if path.is_dir() and VERSION_RE.fullmatch(path.name)
     ]
     return sorted(names, key=version_key, reverse=True)
 
@@ -118,7 +116,11 @@ def redact_secrets(text: str, token: str) -> str:
         return ""
     header = basic_authorization_header(token)
     encoded = header.removeprefix("AUTHORIZATION: basic ")
-    return text.replace(header, "AUTHORIZATION: basic ***").replace(encoded, "***").replace(token, "***")
+    return (
+        text.replace(header, "AUTHORIZATION: basic ***")
+        .replace(encoded, "***")
+        .replace(token, "***")
+    )
 
 
 def git_argv(args: list[str], token: str) -> list[str]:

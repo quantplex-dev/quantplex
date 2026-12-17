@@ -35,7 +35,9 @@ def test_git_auth_header_is_basic_x_access_token() -> None:
     assert header == f"AUTHORIZATION: basic {encoded}"
     assert "bearer" not in header.lower()
     assert token not in header
-    argv = publisher.git_argv(["ls-remote", "--exit-code", "https://github.com/example/quantplex.git"], token)
+    argv = publisher.git_argv(
+        ["ls-remote", "--exit-code", "https://github.com/example/quantplex.git"], token
+    )
     assert argv[0] == "git"
     assert argv[1] == "-c"
     assert argv[2] == f"http.extraheader={header}"
