@@ -43,7 +43,14 @@ def test_docs_extra_does_not_pin_numpy_or_pandas() -> None:
 
 def test_risk_extras_name_their_packages() -> None:
     extras = _project()["optional-dependencies"]
-    assert _names(extras["risk"]) == {"numpy", "pandas", "scipy", "pyyaml", "arch"}
+    assert _names(extras["risk"]) == {
+        "numpy",
+        "pandas",
+        "scipy",
+        "pyyaml",
+        "arch",
+        "statsmodels",
+    }
     assert _names(extras["risk-dev"]) == {
         "pytest",
         "pytest-cov",
@@ -52,7 +59,9 @@ def test_risk_extras_name_their_packages() -> None:
         "pandas-stubs",
         "types-pyyaml",
     }
-    assert _names(extras["risk-xcheck"]) == {"quantlib", "py-vollib", "statsmodels"}
+    assert _names(extras["risk-xcheck"]) == {"quantlib", "vollib"}
+    assert any(spec.startswith("pandas>=") and "2.2.2" in spec for spec in extras["risk"])
+    assert any(spec.startswith("arch>=") for spec in extras["risk"])
 
 
 def test_installed_core_requires_nothing() -> None:

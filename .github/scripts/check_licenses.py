@@ -1,20 +1,26 @@
-"""Reject installed distributions that are under a copyleft licence.
+"""Reject copyleft licences in the ``quantplex[risk]`` runtime tree.
 
-The audit reads ``License-Expression``, then licence classifiers, then the
-``License`` field, via :mod:`importlib.metadata`. When those are absent it
-reads ``License-File`` entries under the distribution's ``dist-info``
-directory. It fails when GPL, LGPL, AGPL, or MPL is unavoidable.
+Every installed distribution in that tree is inspected through all of these,
+when present:
 
-An SPDX ``OR`` expression is accepted when at least one side is a known
-permissive licence, because that side can be selected on its own. An ``AND``
-expression fails when any side is copyleft. A missing or unrecognised
-licence also fails.
+* PEP 639 ``License-Expression``
+* ``License`` classifiers and the ``License`` field
+* ``License-File`` text under the distribution's ``dist-info`` directory
 
-``pathspec`` is the one recorded allowance. mypy is MIT and requires
-``pathspec``, which is published only as MPL-2.0. The allowance matches that
-distribution name together with a single MPL identifier. Any other MPL
-package, and any other copyleft licence under the name ``pathspec``, still
-fails.
+GPL, LGPL, AGPL, and MPL fail the audit when they are unavoidable. An SPDX
+``OR`` expression passes when one side is a known permissive licence. An
+``AND`` expression fails when any side is copyleft. MPL-2.0 is rejected for
+every package; there is no per-package allowance. Dev-only distributions such
+as ``pathspec`` (pulled in by mypy), ``certifi``, and ``docutils`` are outside
+this runtime tree and are not part of the gate.
+
+One bundled-notice allowance is explicit. NumPy and SciPy wheels link the GCC
+runtime and reproduce its licence text. ``libgfortran`` is
+``GPL-3.0-or-later WITH GCC-exception-3.1`` (the GCC Runtime Library
+Exception). Some builds also list ``libquadmath`` as ``LGPL-2.1-or-later``.
+Those two component notices, including the GPL text reproduced for the
+exception, are not the project licence. Any other GPL, LGPL, AGPL, or MPL
+grant still fails.
 """
 
 from __future__ import annotations
@@ -91,10 +97,18 @@ _COPYLEFT_PROSE = (
 )
 _PERMISSIVE_PROSE = (
     "permission is hereby granted",
+    "permission is granted to anyone",
     "apache license, version 2.0",
     "apache license version 2.0",
     "redistribution and use in source and binary forms, with or without",
+    "zlib license",
+    "public domain",
 )
+_GCC_EXCEPTION = re.compile(
+    r"GPL-[0-9.]+(?:-only|-or-later)?\s+WITH\s+GCC-exception-3\.[01]",
+    re.IGNORECASE,
+)
+_NAME_LINE = re.compile(r"^\s*Name:\s*(.*?)\s*$", re.IGNORECASE)
 _SPDX_IN_PROSE = re.compile(r"\b(AGPL|LGPL|GPL|MPL)-\d", re.IGNORECASE)
 
 
@@ -231,7 +245,11 @@ class _Parser:
 
 
 def parse_expression(text: str) -> Node:
-    """Parse a SPDX licence expression. ``WITH`` does not remove copyleft."""
+    """Parse a SPDX licence expression.
+
+    ``WITH`` does not remove copyleft, except ``GPL … WITH GCC-exception-3.1``
+    (and 3.0), which is the GCC Runtime Library Exception used by libgfortran.
+    """
     return _Parser(_tokenize(text)).parse()
 
 
@@ -243,6 +261,9 @@ def assess_node(node: Node) -> Assessment:
     """
     if isinstance(node, LicenseNode):
         family = copyleft_family(node.license_id)
+        exception = (node.exception_id or "").upper()
+        if family == "GPL" and exception in {"GCC-EXCEPTION-3.1", "GCC-EXCEPTION-3.0"}:
+            return Assessment("permissive", frozenset())
         if family is not None:
             return Assessment("copyleft", frozenset({family}))
         if node.license_id.upper() in PERMISSIVE_IDS:
@@ -311,13 +332,88 @@ def _is_prose(text: str) -> bool:
 
 
 def assess_prose(text: str) -> Assessment:
-    """Classify a pasted licence or notice when no structured field is usable."""
-    lowered = text.lower()
+    """Classify a pasted licence or notice when no structured field is usable.
+
+    The Python and CNRI licence texts mention the GPL only to record that
+    some historical derivative works were previously under it, and to say
+    that the Python licence is not itself the GPL. Those sentences are not
+    a GPL grant.
+    """
+    scrubbed = _GCC_EXCEPTION.sub(" ", text)
+    lowered = scrubbed.lower()
+    lowered = lowered.replace(
+        "previously distributed under the gnu general public license (gpl)",
+        " ",
+    )
+    lowered = lowered.replace("previously distributed under the gnu general public license", " ")
+    scrubbed = lowered
     families = {family for marker, family in _COPYLEFT_PROSE if marker in lowered}
-    families.update(match.group(1).upper() for match in _SPDX_IN_PROSE.finditer(text))
+    families.update(match.group(1).upper() for match in _SPDX_IN_PROSE.finditer(scrubbed))
     if families:
         return Assessment("copyleft", frozenset(families))
     if any(marker in lowered for marker in _PERMISSIVE_PROSE):
+        return Assessment("permissive", frozenset())
+    return Assessment("unknown", frozenset())
+
+
+def _license_line(block: str) -> str:
+    for line in block.splitlines():
+        stripped = line.strip()
+        if stripped.lower().startswith("license:"):
+            return stripped.split(":", 1)[1].strip()
+    return ""
+
+
+def _component_blocks(text: str) -> list[tuple[str, str]]:
+    blocks: list[tuple[str, list[str]]] = [("", [])]
+    for line in text.splitlines(keepends=True):
+        match = _NAME_LINE.match(line)
+        if match and blocks[-1][1]:
+            blocks.append((match.group(1), [line]))
+        elif match and not blocks[-1][1]:
+            blocks[-1] = (match.group(1), [line])
+        else:
+            blocks[-1][1].append(line)
+    return [(name, "".join(lines)) for name, lines in blocks if "".join(lines).strip()]
+
+
+def _is_gcc_runtime_component(name: str, block: str) -> bool:
+    """True for libgfortran's GCC exception and the libquadmath notice beside it."""
+    lowered = name.lower()
+    license_line = _license_line(block)
+    if _GCC_EXCEPTION.search(license_line):
+        return True
+    if "libgfortran" in lowered or lowered.startswith("gcc runtime"):
+        return _GCC_EXCEPTION.search(block) is not None
+    if "libquadmath" in lowered and re.search(r"LGPL-2\.1", license_line, re.IGNORECASE):
+        return True
+    return False
+
+
+def assess_component(name: str, block: str) -> Assessment:
+    """Classify one third-party notice inside a licence file or ``License`` field."""
+    if _is_gcc_runtime_component(name, block):
+        return Assessment("permissive", frozenset())
+    license_line = _license_line(block)
+    if license_line:
+        parsed = assess_expression_text(license_line, prose_fallback=True)
+        if parsed.status == "copyleft":
+            return parsed
+    return assess_prose(block)
+
+
+def assess_notice(text: str) -> Assessment:
+    """Classify a ``License`` field or licence file, including bundled notices."""
+    if not _is_prose(text):
+        return assess_expression_text(text, prose_fallback=True)
+    blocks = _component_blocks(text)
+    if not blocks:
+        return Assessment("unknown", frozenset())
+    parts = [assess_component(name, block) for name, block in blocks]
+    families: frozenset[str] = frozenset().union(*(part.families for part in parts))
+    if any(part.status == "copyleft" for part in parts):
+        return Assessment("copyleft", families)
+    if any(part.status == "permissive" for part in parts):
         return Assessment("permissive", frozenset())
     return Assessment("unknown", frozenset())
 
@@ -335,22 +431,6 @@ def assess_expression_text(expression: str, *, prose_fallback: bool) -> Assessme
             return assess_prose(candidate)
         return Assessment("unknown", frozenset())
     return assess_node(node)
-
-
-def _declared_licence(
-    metadata: importlib.metadata.PackageMetadata,
-) -> tuple[str | None, str]:
-    expression = (metadata.get("License-Expression") or "").strip()
-    if expression:
-        return expression, "license-expression"
-    classifiers = list(metadata.get_all("Classifier") or [])
-    from_classifiers = expression_from_classifiers(classifiers)
-    if from_classifiers:
-        return from_classifiers, "classifier"
-    field = (metadata.get("License") or "").strip()
-    if field:
-        return field, "license-field"
-    return None, "missing"
 
 
 def _dist_info_dir(distribution: importlib.metadata.Distribution) -> Path | None:
@@ -405,71 +485,120 @@ def license_file_texts(distribution: importlib.metadata.Distribution) -> list[tu
     return found
 
 
-def assess_license_files(texts: list[str]) -> Assessment | None:
-    """Classify bundled licence files. Any copyleft file fails the set."""
-    if not texts:
-        return None
-    parts = [assess_prose(text) for text in texts]
-    families: frozenset[str] = frozenset().union(*(part.families for part in parts))
-    if any(part.status == "copyleft" for part in parts):
-        return Assessment("copyleft", families)
-    if any(part.status == "unknown" for part in parts):
-        return Assessment("unknown", families)
-    return Assessment("permissive", frozenset())
+def normalize_distribution_name(name: str) -> str:
+    """PEP 503 name, without version markers or environment markers."""
+    base = name.split(";", 1)[0].strip()
+    base = re.split(r"[<>=!~\s\[]", base, maxsplit=1)[0]
+    return re.sub(r"[-_.]+", "-", base).lower()
 
 
-def _normalize_name(name: str) -> str:
-    return name.lower().replace("-", "_").replace(".", "_")
-
-
-def pathspec_mpl_allowance(name: str, expression: str) -> bool:
-    """True only for the MPL-2.0 ``pathspec`` package mypy depends on."""
-    if _normalize_name(name) != "pathspec":
-        return False
-    token = " ".join(expression.split())
-    return " " not in token and copyleft_family(token) == "MPL"
+def _signals(
+    distribution: importlib.metadata.Distribution,
+) -> list[tuple[str, str, Assessment]]:
+    """Read expression, classifiers, the License field, and licence files."""
+    metadata = distribution.metadata
+    signals: list[tuple[str, str, Assessment]] = []
+    expression = (metadata.get("License-Expression") or "").strip()
+    if expression:
+        signals.append(
+            (
+                "license-expression",
+                expression,
+                assess_expression_text(expression, prose_fallback=False),
+            )
+        )
+    classifiers = expression_from_classifiers(list(metadata.get_all("Classifier") or []))
+    if classifiers:
+        signals.append(
+            (
+                "classifier",
+                classifiers,
+                assess_expression_text(classifiers, prose_fallback=False),
+            )
+        )
+    field = (metadata.get("License") or "").strip()
+    if field:
+        label = field if len(field) <= 120 else "License"
+        signals.append(("license-field", label, assess_notice(field)))
+    for filename, text in license_file_texts(distribution):
+        signals.append(("license-file", filename, assess_notice(text)))
+    return signals
 
 
 def verdict_for(distribution: importlib.metadata.Distribution) -> Verdict:
-    """Classify one installed distribution."""
+    """Classify one distribution from every licence signal it publishes."""
     metadata = distribution.metadata
     name = metadata["Name"] or distribution.name
     version = distribution.version
-    expression, source = _declared_licence(metadata)
-    if expression is None:
-        files = license_file_texts(distribution)
-        file_assessment = assess_license_files([text for _, text in files])
-        if file_assessment is None:
-            return Verdict(name, version, "", source, "reject", "no licence metadata")
-        expression = ", ".join(filename for filename, _ in files)
-        source = "license-file"
-        assessment = file_assessment
-    else:
-        prose_fallback = source == "license-field"
-        assessment = assess_expression_text(expression, prose_fallback=prose_fallback)
-    if assessment.status == "permissive":
-        return Verdict(name, version, expression, source, "ok", "")
-    if assessment.status == "copyleft" and pathspec_mpl_allowance(name, expression):
-        return Verdict(
-            name,
-            version,
-            expression,
-            source,
-            "allowance",
-            "mypy requires pathspec, which is MPL-2.0",
-        )
-    if assessment.status == "copyleft":
-        families = ", ".join(sorted(assessment.families)) or "copyleft"
-        return Verdict(name, version, expression, source, "reject", f"copyleft ({families})")
-    return Verdict(name, version, expression, source, "reject", "unrecognised licence")
+    signals = _signals(distribution)
+    if not signals:
+        return Verdict(name, version, "", "missing", "reject", "no licence metadata")
+    families: set[str] = set()
+    permissive = False
+    for _source, _label, assessment in signals:
+        if assessment.status == "copyleft":
+            families.update(assessment.families)
+        elif assessment.status == "permissive":
+            permissive = True
+    shown = signals[0][1]
+    if families:
+        detail = ", ".join(sorted(families)) or "copyleft"
+        return Verdict(name, version, shown, signals[0][0], "reject", f"copyleft ({detail})")
+    if permissive:
+        return Verdict(name, version, shown, signals[0][0], "ok", "")
+    return Verdict(name, version, shown, signals[0][0], "reject", "unrecognised licence")
+
+
+def runtime_closure(extras: list[str]) -> set[str] | None:
+    """Names reachable from the named extras, ignoring optional extras of dependencies.
+
+    Returns ``None`` when ``quantplex`` itself is not installed.
+    """
+    try:
+        requires = importlib.metadata.requires("quantplex") or []
+    except importlib.metadata.PackageNotFoundError:
+        return None
+    stack: list[str] = []
+    for requirement in requires:
+        for extra in extras:
+            marker = f'extra == "{extra}"'
+            marker_alt = f"extra == '{extra}'"
+            if marker in requirement or marker_alt in requirement:
+                stack.append(normalize_distribution_name(requirement))
+                break
+    closure: set[str] = set()
+    while stack:
+        name = stack.pop()
+        if name in closure:
+            continue
+        closure.add(name)
+        try:
+            dependency_requires = importlib.metadata.requires(name) or []
+        except importlib.metadata.PackageNotFoundError:
+            continue
+        for requirement in dependency_requires:
+            if "extra ==" in requirement:
+                continue
+            stack.append(normalize_distribution_name(requirement))
+    closure.add("quantplex")
+    return closure
 
 
 def audit(
     distributions: list[importlib.metadata.Distribution] | None = None,
+    *,
+    extras: list[str] | None = None,
 ) -> list[Verdict]:
-    """Return a verdict for every distribution, sorted by name."""
+    """Return verdicts for the runtime closure, or for ``distributions`` when given."""
     if distributions is None:
         distributions = list(importlib.metadata.distributions())
+        names = runtime_closure(extras or ["risk"])
+        if names is not None:
+            distributions = [
+                distribution
+                for distribution in distributions
+                if normalize_distribution_name(distribution.metadata["Name"] or "") in names
+            ]
     verdicts = [verdict_for(distribution) for distribution in distributions]
     verdicts.sort(key=lambda item: (item.name.lower(), item.version))
     return verdicts
@@ -484,10 +613,16 @@ def _print_verdict(verdict: Verdict) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Audit the active environment. Return 0 when every distribution is allowed."""
+    """Audit the ``quantplex[risk]`` runtime tree. Return 0 when every distribution is allowed."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.parse_args(argv)
-    verdicts = audit()
+    parser.add_argument(
+        "--extras",
+        default="risk",
+        help="Comma-separated extras whose dependency closures are audited (default: risk).",
+    )
+    args = parser.parse_args(argv)
+    extras = [part.strip() for part in args.extras.split(",") if part.strip()]
+    verdicts = audit(extras=extras)
     for verdict in verdicts:
         _print_verdict(verdict)
     rejected = [verdict for verdict in verdicts if verdict.rejected]

@@ -88,27 +88,76 @@ def test_and_with_mpl_is_rejected(tmp_path: Path) -> None:
     assert verdict.rejected
 
 
-def test_bsd_classifier_ignores_gpl_text_in_a_notice(tmp_path: Path) -> None:
+def test_bsd_classifier_does_not_hide_a_gpl_field(tmp_path: Path) -> None:
     checker = _load()
-    metadata = "\n".join(
+    verdict = checker.verdict_for(
+        _distribution(
+            tmp_path,
+            "mixed",
+            "1.0.0",
+            "Classifier: License :: OSI Approved :: BSD License\nLicense: GPL-3.0-only\n",
+        )
+    )
+    assert verdict.rejected
+    assert "GPL" in verdict.detail
+
+
+def test_gcc_runtime_exception_is_allowed(tmp_path: Path) -> None:
+    checker = _load()
+    expression = checker.verdict_for(
+        _distribution(
+            tmp_path,
+            "gfortran",
+            "1.0.0",
+            "License-Expression: GPL-3.0-or-later WITH GCC-exception-3.1\n",
+        )
+    )
+    assert expression.status == "ok"
+    notice = "\n".join(
         [
-            "Classifier: License :: OSI Approved :: BSD License",
-            "License: Copyright (c) Example. All rights reserved.",
-            "        Redistribution and use in source and binary forms, with or without",
-            "        modification, are permitted.",
-            "        Name: GCC runtime library",
-            "        License: GPL-3.0-or-later WITH GCC-exception-3.1",
-            "        under the terms of the GNU General Public License.",
+            "License-Expression: BSD-3-Clause",
+            "License: Copyright (c) Example.",
+            " Redistribution and use in source and binary forms, with or without",
+            " modification, are permitted.",
+            " Name: GCC runtime library",
+            " Files: numpy.libs/libgfortran*.so",
+            " License: GPL-3.0-or-later WITH GCC-exception-3.1",
+            " under the terms of the GNU General Public License.",
+            " Name: libquadmath",
+            " Files: numpy.libs/libquadmath*.so",
+            " License: LGPL-2.1-or-later",
+            " GNU Library General Public License.",
         ]
     )
-    verdict = checker.verdict_for(_distribution(tmp_path, "scipy-like", "1.0.0", metadata))
-    assert verdict.status == "ok"
-    assert verdict.source == "classifier"
+    bundled = checker.verdict_for(_distribution(tmp_path, "numpy-like", "1.0.0", notice))
+    assert bundled.status == "ok", bundled
 
 
-def test_pathspec_mpl_is_the_only_allowance(tmp_path: Path) -> None:
+def test_mit_expression_does_not_hide_a_gpl_file(tmp_path: Path) -> None:
     checker = _load()
-    allowed = checker.verdict_for(
+    dist_info = tmp_path / "hidden_gpl-1.0.0.dist-info"
+    licenses = dist_info / "licenses"
+    licenses.mkdir(parents=True)
+    (dist_info / "METADATA").write_text(
+        "Metadata-Version: 2.4\n"
+        "Name: hidden-gpl\n"
+        "Version: 1.0.0\n"
+        "License-Expression: MIT\n"
+        "License-File: LICENSE\n",
+        encoding="utf-8",
+    )
+    (licenses / "LICENSE").write_text(
+        "GNU GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007\n",
+        encoding="utf-8",
+    )
+    verdict = checker.verdict_for(importlib.metadata.Distribution.at(dist_info))
+    assert verdict.rejected
+    assert "GPL" in verdict.detail
+
+
+def test_mpl_is_rejected_for_every_package(tmp_path: Path) -> None:
+    checker = _load()
+    pathspec = checker.verdict_for(
         _distribution(
             tmp_path,
             "pathspec",
@@ -116,16 +165,8 @@ def test_pathspec_mpl_is_the_only_allowance(tmp_path: Path) -> None:
             "Classifier: License :: OSI Approved :: Mozilla Public License 2.0 (MPL 2.0)\n",
         )
     )
-    assert allowed.status == "allowance"
-    assert not allowed.rejected
-    gpl_named_pathspec = checker.verdict_for(
-        _distribution(tmp_path, "pathspec", "9.9.9", "License-Expression: GPL-3.0-only\n")
-    )
-    assert gpl_named_pathspec.rejected
-    other_mpl = checker.verdict_for(
-        _distribution(tmp_path, "not-pathspec", "1.0.0", "License-Expression: MPL-2.0\n")
-    )
-    assert other_mpl.rejected
+    assert pathspec.rejected
+    assert "MPL" in pathspec.detail
 
 
 def test_missing_licence_metadata_is_rejected(tmp_path: Path) -> None:
@@ -158,6 +199,29 @@ def test_licence_file_with_mit_text_is_accepted(tmp_path: Path) -> None:
     )
     assert verdict.status == "ok"
     assert verdict.source == "license-file"
+
+
+def test_python_licence_mentions_the_gpl_without_granting_it(tmp_path: Path) -> None:
+    checker = _load()
+    dist_info = tmp_path / "psf_notice-1.0.0.dist-info"
+    licenses = dist_info / "licenses"
+    licenses.mkdir(parents=True)
+    (dist_info / "METADATA").write_text(
+        "Metadata-Version: 2.4\n"
+        "Name: psf-notice\n"
+        "Version: 1.0.0\n"
+        "License-Expression: PSF-2.0\n"
+        "License-File: LICENSE\n",
+        encoding="utf-8",
+    )
+    (licenses / "LICENSE").write_text(
+        "PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2\n"
+        "previously distributed under the GNU General Public License (GPL), the\n"
+        "law of the Commonwealth of Virginia shall govern this License Agreement.\n",
+        encoding="utf-8",
+    )
+    verdict = checker.verdict_for(importlib.metadata.Distribution.at(dist_info))
+    assert verdict.status == "ok", verdict
 
 
 def test_licence_file_with_gpl_text_is_rejected(tmp_path: Path) -> None:
