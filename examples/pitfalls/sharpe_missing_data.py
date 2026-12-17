@@ -7,8 +7,10 @@ function; this file does not import one.
 
 The series and the rounded ratios are the ones quoted in
 docs/chapters/risk-adjusted-performance.md. Those quotes were measured on
-NumPy 2.5.5 and pandas 3.1.2. The assertions check the rounded values, so
-later NumPy 2 and pandas 2.2 releases can run the same script.
+NumPy 2.5.5 and pandas 3.1.2. Percentage changes pass ``fill_method=None``,
+which is the pandas 3 default and the explicit opt-out on pandas 2.2, so
+2.2.2 and 3.x count the same three NaN returns. The pandas 2.2 default
+still forward-fills and would leave only the leading NaN.
 """
 
 from __future__ import annotations
@@ -24,6 +26,15 @@ import quantplex as qpx
 # Used only by this naive calculation. Not a library default.
 RISK_FREE = 0.04
 PERIODS = 252
+
+
+def percent_change(series: pd.Series) -> pd.Series:
+    """Percentage change that does not fill a missing price.
+
+    pandas 2.2 still defaults to forward-fill. ``fill_method=None`` is the
+    opt-out on that release and the pandas 3 default.
+    """
+    return series.pct_change(fill_method=None)
 
 
 def pandas_sharpe(returns: pd.Series, *, risk_free: float, periods: int) -> float:
@@ -53,16 +64,16 @@ def naive_results() -> dict[str, object]:
     price = build_prices()
     convention = {"risk_free": RISK_FREE, "periods": PERIODS}
 
-    clean = price.pct_change().dropna()
+    clean = percent_change(price).dropna()
     gap = price.copy()
     gap.iloc[100] = np.nan
-    filled = gap.fillna(0).pct_change()
+    filled = percent_change(gap.fillna(0))
     filled_body = filled.iloc[1:]
     dropped = filled.replace([np.inf, -np.inf], np.nan).dropna()
-    one_nan = price.pct_change().dropna()
+    one_nan = percent_change(price).dropna()
     one_nan.iloc[100] = np.nan
-    from_gap = gap.pct_change()
-    forward = gap.ffill().pct_change().dropna()
+    from_gap = percent_change(gap)
+    forward = percent_change(gap.ffill()).dropna()
     finite = one_nan.dropna()
 
     return {

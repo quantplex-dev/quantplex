@@ -32,7 +32,10 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-COPYLEFT_FAMILIES = ("AGPL", "LGPL", "GPL", "MPL")
+COPYLEFT_FAMILIES = ("AGPL", "LGPL", "GPL", "MPL", "EPL", "CDDL")
+# These fail even when a permissive licence is also offered (MIT OR EPL, and so on).
+STRICT_FAMILIES = frozenset({"EPL", "CDDL", "PROPRIETARY"})
+PROPRIETARY_IDS = frozenset({"PROPRIETARY", "LICENSEREF-PROPRIETARY"})
 
 # SPDX identifiers treated as permissive. Copyleft families are matched
 # separately and are never members of this set.
@@ -81,9 +84,16 @@ _FIELD_ALIASES = {
     "bsd-2-clause": "BSD-2-Clause",
     "bsd-3-clause": "BSD-3-Clause",
     "isc": "ISC",
+    "cddl-1.0": "CDDL-1.0",
+    "epl-2.0": "EPL-2.0",
+    "gplv2": "GPL-2.0-only",
+    "gplv3": "GPL-3.0-only",
+    "lgplv2": "LGPL-2.1-only",
+    "lgplv3": "LGPL-3.0-only",
     "mit": "MIT",
     "mpl-2.0": "MPL-2.0",
     "ncsa": "NCSA",
+    "proprietary": "Proprietary",
     "psf": "PSF-2.0",
     "psf-2.0": "PSF-2.0",
 }
@@ -109,7 +119,8 @@ _GCC_EXCEPTION = re.compile(
     re.IGNORECASE,
 )
 _NAME_LINE = re.compile(r"^\s*Name:\s*(.*?)\s*$", re.IGNORECASE)
-_SPDX_IN_PROSE = re.compile(r"\b(AGPL|LGPL|GPL|MPL)-\d", re.IGNORECASE)
+_SPDX_IN_PROSE = re.compile(r"\b(AGPL|LGPL|GPL|MPL|EPL|CDDL)-\d", re.IGNORECASE)
+_SHORTHAND_IN_PROSE = re.compile(r"\b(AGPL|LGPL|GPL|MPL|EPL|CDDL)v\d", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -152,8 +163,10 @@ class Verdict:
 
 
 def copyleft_family(license_id: str) -> str | None:
-    """Return ``GPL``, ``LGPL``, ``AGPL``, or ``MPL`` when ``license_id`` is one of them."""
+    """Return the disallowed family when ``license_id`` is copyleft or proprietary."""
     token = license_id.strip().upper()
+    if token in PROPRIETARY_IDS or token.startswith("PROPRIETARY"):
+        return "PROPRIETARY"
     for family in COPYLEFT_FAMILIES:
         if token == family or token.startswith(family + "-") or token.startswith(family + "."):
             return family
@@ -247,8 +260,9 @@ class _Parser:
 def parse_expression(text: str) -> Node:
     """Parse a SPDX licence expression.
 
-    ``WITH`` does not remove copyleft, except ``GPL … WITH GCC-exception-3.1``
-    (and 3.0), which is the GCC Runtime Library Exception used by libgfortran.
+    ``WITH`` does not remove copyleft. The GCC Runtime Library Exception is
+    recognised only as a bundled ``libgfortran`` / ``libquadmath`` notice on
+    the NumPy and SciPy distributions, not as a package's own expression.
     """
     return _Parser(_tokenize(text)).parse()
 
@@ -261,9 +275,6 @@ def assess_node(node: Node) -> Assessment:
     """
     if isinstance(node, LicenseNode):
         family = copyleft_family(node.license_id)
-        exception = (node.exception_id or "").upper()
-        if family == "GPL" and exception in {"GCC-EXCEPTION-3.1", "GCC-EXCEPTION-3.0"}:
-            return Assessment("permissive", frozenset())
         if family is not None:
             return Assessment("copyleft", frozenset({family}))
         if node.license_id.upper() in PERMISSIVE_IDS:
@@ -277,6 +288,9 @@ def assess_node(node: Node) -> Assessment:
         if any(part.status == "unknown" for part in parts):
             return Assessment("unknown", families)
         return Assessment("permissive", frozenset())
+    strict = frozenset().union(*(part.families & STRICT_FAMILIES for part in parts))
+    if strict:
+        return Assessment("copyleft", strict)
     if any(part.status == "permissive" for part in parts):
         return Assessment("permissive", frozenset())
     families = frozenset().union(*(part.families for part in parts))
@@ -291,6 +305,9 @@ def _map_classifier(classifier: str) -> str | None:
         ("affero", "AGPL-3.0-only"),
         ("lesser general public", "LGPL-3.0-or-later"),
         ("library or lesser", "LGPL-2.1-or-later"),
+        ("eclipse public", "EPL-2.0"),
+        ("common development and distribution", "CDDL-1.0"),
+        ("proprietary", "Proprietary"),
         ("general public license", "GPL-3.0-or-later"),
         ("mozilla public", "MPL-2.0"),
         ("mit license", "MIT"),
@@ -314,8 +331,12 @@ def _map_classifier(classifier: str) -> str | None:
     return None
 
 
-def expression_from_classifiers(classifiers: list[str]) -> str | None:
-    """Join licence classifiers with ``OR``. Several classifiers mean a choice of licence."""
+def assess_classifiers(classifiers: list[str]) -> Assessment | None:
+    """Classify licence classifiers. One copyleft classifier fails the set.
+
+    Several ``License ::`` classifiers are not a permissive ``OR``. ``MIT``
+    together with ``GPLv3`` is disallowed.
+    """
     identifiers: list[str] = []
     for classifier in classifiers:
         if not classifier.startswith("License ::"):
@@ -324,7 +345,13 @@ def expression_from_classifiers(classifiers: list[str]) -> str | None:
         identifiers.append(mapped if mapped is not None else "LicenseRef-Unknown")
     if not identifiers:
         return None
-    return " OR ".join(identifiers)
+    parts = [assess_expression_text(identifier, prose_fallback=False) for identifier in identifiers]
+    families: frozenset[str] = frozenset().union(*(part.families for part in parts))
+    if any(part.status == "copyleft" for part in parts):
+        return Assessment("copyleft", families)
+    if any(part.status == "unknown" for part in parts):
+        return Assessment("unknown", families)
+    return Assessment("permissive", frozenset())
 
 
 def _is_prose(text: str) -> bool:
@@ -349,6 +376,7 @@ def assess_prose(text: str) -> Assessment:
     scrubbed = lowered
     families = {family for marker, family in _COPYLEFT_PROSE if marker in lowered}
     families.update(match.group(1).upper() for match in _SPDX_IN_PROSE.finditer(scrubbed))
+    families.update(match.group(1).upper() for match in _SHORTHAND_IN_PROSE.finditer(scrubbed))
     if families:
         return Assessment("copyleft", frozenset(families))
     if any(marker in lowered for marker in _PERMISSIVE_PROSE):
@@ -378,21 +406,19 @@ def _component_blocks(text: str) -> list[tuple[str, str]]:
 
 
 def _is_gcc_runtime_component(name: str, block: str) -> bool:
-    """True for libgfortran's GCC exception and the libquadmath notice beside it."""
+    """True only for libgfortran's GCC exception and the libquadmath notice beside it."""
     lowered = name.lower()
     license_line = _license_line(block)
-    if _GCC_EXCEPTION.search(license_line):
-        return True
     if "libgfortran" in lowered or lowered.startswith("gcc runtime"):
         return _GCC_EXCEPTION.search(block) is not None
-    if "libquadmath" in lowered and re.search(r"LGPL-2\.1", license_line, re.IGNORECASE):
+    if "libquadmath" in lowered and re.search(r"LGPL-2\.1", license_line or block, re.IGNORECASE):
         return True
     return False
 
 
-def assess_component(name: str, block: str) -> Assessment:
+def assess_component(name: str, block: str, *, allow_gcc_runtime: bool) -> Assessment:
     """Classify one third-party notice inside a licence file or ``License`` field."""
-    if _is_gcc_runtime_component(name, block):
+    if allow_gcc_runtime and _is_gcc_runtime_component(name, block):
         return Assessment("permissive", frozenset())
     license_line = _license_line(block)
     if license_line:
@@ -402,14 +428,17 @@ def assess_component(name: str, block: str) -> Assessment:
     return assess_prose(block)
 
 
-def assess_notice(text: str) -> Assessment:
+def assess_notice(text: str, *, distribution_name: str = "") -> Assessment:
     """Classify a ``License`` field or licence file, including bundled notices."""
     if not _is_prose(text):
         return assess_expression_text(text, prose_fallback=True)
+    allow_gcc_runtime = normalize_distribution_name(distribution_name) in {"numpy", "scipy"}
     blocks = _component_blocks(text)
     if not blocks:
         return Assessment("unknown", frozenset())
-    parts = [assess_component(name, block) for name, block in blocks]
+    parts = [
+        assess_component(name, block, allow_gcc_runtime=allow_gcc_runtime) for name, block in blocks
+    ]
     families: frozenset[str] = frozenset().union(*(part.families for part in parts))
     if any(part.status == "copyleft" for part in parts):
         return Assessment("copyleft", families)
@@ -507,21 +536,20 @@ def _signals(
                 assess_expression_text(expression, prose_fallback=False),
             )
         )
-    classifiers = expression_from_classifiers(list(metadata.get_all("Classifier") or []))
-    if classifiers:
-        signals.append(
-            (
-                "classifier",
-                classifiers,
-                assess_expression_text(classifiers, prose_fallback=False),
-            )
-        )
+    distribution_name = metadata["Name"] or ""
+    classifiers = assess_classifiers(list(metadata.get_all("Classifier") or []))
+    if classifiers is not None:
+        signals.append(("classifier", "classifiers", classifiers))
     field = (metadata.get("License") or "").strip()
     if field:
         label = field if len(field) <= 120 else "License"
-        signals.append(("license-field", label, assess_notice(field)))
+        signals.append(
+            ("license-field", label, assess_notice(field, distribution_name=distribution_name))
+        )
     for filename, text in license_file_texts(distribution):
-        signals.append(("license-file", filename, assess_notice(text)))
+        signals.append(
+            ("license-file", filename, assess_notice(text, distribution_name=distribution_name))
+        )
     return signals
 
 
@@ -549,15 +577,42 @@ def verdict_for(distribution: importlib.metadata.Distribution) -> Verdict:
     return Verdict(name, version, shown, signals[0][0], "reject", "unrecognised licence")
 
 
-def runtime_closure(extras: list[str]) -> set[str] | None:
+class AuditError(Exception):
+    """The requested extra cannot be audited."""
+
+
+def _declared_extra_names(requires: list[str]) -> set[str]:
+    names: set[str] = set()
+    for requirement in requires:
+        names.update(re.findall(r"""extra == ['"]([^'"]+)['"]""", requirement))
+    return names
+
+
+def _is_installed(name: str) -> bool:
+    try:
+        importlib.metadata.distribution(name)
+    except importlib.metadata.PackageNotFoundError:
+        return False
+    return True
+
+
+def runtime_closure(extras: list[str]) -> set[str]:
     """Names reachable from the named extras, ignoring optional extras of dependencies.
 
-    Returns ``None`` when ``quantplex`` itself is not installed.
+    Raises ``AuditError`` when ``quantplex`` is missing, an extra name is not
+    declared, or a direct dependency of a requested extra is not installed.
     """
+    if not extras:
+        raise AuditError("no extras were requested")
     try:
-        requires = importlib.metadata.requires("quantplex") or []
-    except importlib.metadata.PackageNotFoundError:
-        return None
+        requires = list(importlib.metadata.requires("quantplex") or [])
+    except importlib.metadata.PackageNotFoundError as exc:
+        raise AuditError("quantplex is not installed; cannot resolve extras") from exc
+    declared = _declared_extra_names(requires)
+    unknown = [extra for extra in extras if extra not in declared]
+    if unknown:
+        known = ", ".join(sorted(declared)) or "(none)"
+        raise AuditError(f"unknown extra(s): {', '.join(unknown)}; declared: {known}")
     stack: list[str] = []
     for requirement in requires:
         for extra in extras:
@@ -566,6 +621,9 @@ def runtime_closure(extras: list[str]) -> set[str] | None:
             if marker in requirement or marker_alt in requirement:
                 stack.append(normalize_distribution_name(requirement))
                 break
+    missing = sorted({name for name in stack if not _is_installed(name)})
+    if missing:
+        raise AuditError("extra dependencies are not installed: " + ", ".join(missing))
     closure: set[str] = set()
     while stack:
         name = stack.pop()
@@ -574,8 +632,8 @@ def runtime_closure(extras: list[str]) -> set[str] | None:
         closure.add(name)
         try:
             dependency_requires = importlib.metadata.requires(name) or []
-        except importlib.metadata.PackageNotFoundError:
-            continue
+        except importlib.metadata.PackageNotFoundError as exc:
+            raise AuditError(f"{name} is not installed") from exc
         for requirement in dependency_requires:
             if "extra ==" in requirement:
                 continue
@@ -622,7 +680,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     extras = [part.strip() for part in args.extras.split(",") if part.strip()]
-    verdicts = audit(extras=extras)
+    try:
+        verdicts = audit(extras=extras)
+    except AuditError as exc:
+        print(f"reject audit — {exc}", file=sys.stderr)
+        return 1
     for verdict in verdicts:
         _print_verdict(verdict)
     rejected = [verdict for verdict in verdicts if verdict.rejected]

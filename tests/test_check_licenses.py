@@ -102,9 +102,9 @@ def test_bsd_classifier_does_not_hide_a_gpl_field(tmp_path: Path) -> None:
     assert "GPL" in verdict.detail
 
 
-def test_gcc_runtime_exception_is_allowed(tmp_path: Path) -> None:
+def test_gcc_runtime_exception_is_only_for_numpy_and_scipy(tmp_path: Path) -> None:
     checker = _load()
-    expression = checker.verdict_for(
+    own_grant = checker.verdict_for(
         _distribution(
             tmp_path,
             "gfortran",
@@ -112,7 +112,7 @@ def test_gcc_runtime_exception_is_allowed(tmp_path: Path) -> None:
             "License-Expression: GPL-3.0-or-later WITH GCC-exception-3.1\n",
         )
     )
-    assert expression.status == "ok"
+    assert own_grant.rejected
     notice = "\n".join(
         [
             "License-Expression: BSD-3-Clause",
@@ -129,8 +129,89 @@ def test_gcc_runtime_exception_is_allowed(tmp_path: Path) -> None:
             " GNU Library General Public License.",
         ]
     )
-    bundled = checker.verdict_for(_distribution(tmp_path, "numpy-like", "1.0.0", notice))
+    bundled = checker.verdict_for(_distribution(tmp_path, "numpy", "1.0.0", notice))
     assert bundled.status == "ok", bundled
+    other = checker.verdict_for(_distribution(tmp_path, "not-numpy", "1.0.0", notice))
+    assert other.rejected
+
+
+def test_classifiers_are_not_a_permissive_or(tmp_path: Path) -> None:
+    checker = _load()
+    verdict = checker.verdict_for(
+        _distribution(
+            tmp_path,
+            "dual-classifiers",
+            "1.0.0",
+            "\n".join(
+                [
+                    "Classifier: License :: OSI Approved :: MIT License",
+                    "Classifier: License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
+                ]
+            ),
+        )
+    )
+    assert verdict.rejected
+    assert "GPL" in verdict.detail
+
+
+def test_gplv3_field_is_not_hidden_by_a_bsd_classifier(tmp_path: Path) -> None:
+    checker = _load()
+    verdict = checker.verdict_for(
+        _distribution(
+            tmp_path,
+            "field-gpl",
+            "1.0.0",
+            "Classifier: License :: OSI Approved :: BSD License\nLicense: GPLv3\n",
+        )
+    )
+    assert verdict.rejected
+    assert "GPL" in verdict.detail
+
+
+def test_epl_cddl_and_proprietary_fail_alongside_mit(tmp_path: Path) -> None:
+    checker = _load()
+    cases = {
+        "epl-or": "License-Expression: MIT OR EPL-2.0\n",
+        "cddl-and": "License-Expression: MIT AND CDDL-1.0\n",
+        "proprietary": (
+            "Classifier: License :: OSI Approved :: MIT License\n"
+            "Classifier: License :: Other/Proprietary License\n"
+        ),
+    }
+    for name, metadata in cases.items():
+        verdict = checker.verdict_for(_distribution(tmp_path, name, "1.0.0", metadata))
+        assert verdict.rejected, (name, verdict)
+
+
+def test_prose_lgplv3_is_rejected(tmp_path: Path) -> None:
+    checker = _load()
+    verdict = checker.verdict_for(
+        _license_file_distribution(
+            tmp_path,
+            "shorthand",
+            "The widget is distributed as LGPLv3.\nSee the accompanying notice.\nContact the authors.\n",
+        )
+    )
+    assert verdict.rejected
+    assert "LGPL" in verdict.detail
+
+
+def test_unknown_or_uninstalled_extra_exits_nonzero(monkeypatch) -> None:
+    checker = _load()
+
+    def requires(name: str):
+        if name.lower().replace("_", "-") == "quantplex":
+            return ['numpy>=2; extra == "risk"']
+        raise importlib.metadata.PackageNotFoundError(name)
+
+    def distribution(name: str):
+        raise importlib.metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(checker.importlib.metadata, "requires", requires)
+    monkeypatch.setattr(checker.importlib.metadata, "distribution", distribution)
+    assert checker.main(["--extras", "not-an-extra"]) != 0
+    assert checker.main(["--extras", "risk"]) != 0
+    assert checker.main(["--extras", ""]) != 0
 
 
 def test_mit_expression_does_not_hide_a_gpl_file(tmp_path: Path) -> None:

@@ -16,6 +16,7 @@ jobs:
   core:
     name: core ${{ matrix.python-version }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -33,6 +34,7 @@ jobs:
   risk:
     name: risk ${{ matrix.python-version }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -78,9 +80,41 @@ jobs:
             python "$script"
           done
 
+  risk-min:
+    name: risk min 3.12
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the oldest risk floors
+        run: python -m pip install -c .github/constraints/risk-min.txt -e ".[risk,risk-dev]"
+      - name: Show the pinned stack
+        run: |
+          python - << 'PY'
+          import arch
+          import numpy
+          import pandas
+          import scipy
+          import statsmodels
+
+          print(f"numpy {numpy.__version__}")
+          print(f"pandas {pandas.__version__}")
+          print(f"scipy {scipy.__version__}")
+          print(f"arch {arch.__version__}")
+          print(f"statsmodels {statsmodels.__version__}")
+          print("pandas 2.2.2 is pinned because statsmodels 0.14.0 errors on pandas 3.1.2.")
+          print("SciPy 1.13.1 has cp312 wheels and not cp313, so this lane is Python 3.12.")
+          PY
+      - name: Test
+        run: python -m pytest
+
   licences:
     name: licences ${{ matrix.python-version }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -107,21 +141,14 @@ jobs:
           PY
       - name: Audit quantplex[risk] licences
         run: python .github/scripts/check_licenses.py --extras risk
-      - name: Install risk-xcheck where a binary QuantLib wheel exists
+      - name: Install risk-xcheck
         run: |
           set -euo pipefail
           # QuantLib's CPython wheel is cp39-abi3, which pip installs on
-          # CPython 3.11–3.13. There is no cp313-specific wheel. Do not fall
-          # back to a QuantLib source build. vollib is the maintained MIT
-          # distribution; py_vollib is the deprecated alias.
+          # CPython 3.11–3.13. There is no cp313-specific wheel. A missing
+          # wheel fails this job. vollib is the maintained MIT distribution.
           echo "QuantLib wheel note: cp39-abi3 manylinux (CPython 3.11–3.13); no cp313-specific tag."
-          if python -m pip install --only-binary=QuantLib "QuantLib>=1.38" "vollib>=1.0.11"; then
-            echo "risk-xcheck installed on Python ${{ matrix.python-version }}"
-            python -c "import QuantLib, vollib; print('QuantLib', QuantLib.__version__)"
-          else
-            echo "risk-xcheck did not install as a set on Python ${{ matrix.python-version }}"
-            python -m pip install "vollib>=1.0.11" || echo "vollib: not installed"
-            python -m pip install --only-binary=QuantLib "QuantLib>=1.38" || echo "QuantLib: no binary wheel for this interpreter"
-          fi
+          python -m pip install --only-binary=QuantLib "QuantLib>=1.38" "vollib>=1.0.11"
+          python -c "import QuantLib, vollib; print('QuantLib', QuantLib.__version__)"
       - name: Audit risk-xcheck licences
         run: python .github/scripts/check_licenses.py --extras risk,risk-xcheck
