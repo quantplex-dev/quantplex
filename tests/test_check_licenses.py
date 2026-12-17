@@ -133,3 +133,41 @@ def test_missing_licence_metadata_is_rejected(tmp_path: Path) -> None:
     verdict = checker.verdict_for(_distribution(tmp_path, "mystery", "0.1.0", ""))
     assert verdict.rejected
     assert "no licence metadata" in verdict.detail
+
+
+def _license_file_distribution(directory: Path, name: str, body: str):
+    dist_info = directory / f"{name}-1.0.0.dist-info"
+    licenses = dist_info / "licenses"
+    licenses.mkdir(parents=True)
+    (dist_info / "METADATA").write_text(
+        f"Metadata-Version: 2.4\nName: {name}\nVersion: 1.0.0\nLicense-File: LICENSE\n",
+        encoding="utf-8",
+    )
+    (licenses / "LICENSE").write_text(body, encoding="utf-8")
+    return importlib.metadata.Distribution.at(dist_info)
+
+
+def test_licence_file_with_mit_text_is_accepted(tmp_path: Path) -> None:
+    checker = _load()
+    verdict = checker.verdict_for(
+        _license_file_distribution(
+            tmp_path,
+            "setuptools-like",
+            "Permission is hereby granted, free of charge, to any person obtaining a copy.\n",
+        )
+    )
+    assert verdict.status == "ok"
+    assert verdict.source == "license-file"
+
+
+def test_licence_file_with_gpl_text_is_rejected(tmp_path: Path) -> None:
+    checker = _load()
+    verdict = checker.verdict_for(
+        _license_file_distribution(
+            tmp_path,
+            "copyleft-file",
+            "GNU GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007\n",
+        )
+    )
+    assert verdict.rejected
+    assert "GPL" in verdict.detail

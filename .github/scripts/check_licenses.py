@@ -1,8 +1,9 @@
 """Reject installed distributions that are under a copyleft licence.
 
 The audit reads ``License-Expression``, then licence classifiers, then the
-``License`` field, via :mod:`importlib.metadata`. It fails when GPL, LGPL,
-AGPL, or MPL is unavoidable.
+``License`` field, via :mod:`importlib.metadata`. When those are absent it
+reads ``License-File`` entries under the distribution's ``dist-info``
+directory. It fails when GPL, LGPL, AGPL, or MPL is unavoidable.
 
 An SPDX ``OR`` expression is accepted when at least one side is a known
 permissive licence, because that side can be selected on its own. An ``AND``
@@ -23,6 +24,7 @@ import importlib.metadata
 import re
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 COPYLEFT_FAMILIES = ("AGPL", "LGPL", "GPL", "MPL")
 
@@ -351,6 +353,71 @@ def _declared_licence(
     return None, "missing"
 
 
+def _dist_info_dir(distribution: importlib.metadata.Distribution) -> Path | None:
+    raw = getattr(distribution, "_path", None)
+    if raw is None:
+        return None
+    path = Path(raw)
+    return path if path.is_dir() else None
+
+
+def _safe_license_path(dist_info: Path, name: str) -> Path | None:
+    relative = Path(name)
+    if relative.is_absolute() or any(part == ".." for part in relative.parts):
+        return None
+    return dist_info / "licenses" / relative
+
+
+def license_file_texts(distribution: importlib.metadata.Distribution) -> list[tuple[str, str]]:
+    """Return ``(filename, text)`` for licence files stored in the dist-info."""
+    dist_info = _dist_info_dir(distribution)
+    if dist_info is None:
+        return []
+    names = [
+        name.strip()
+        for name in (distribution.metadata.get_all("License-File") or [])
+        if name.strip()
+    ]
+    if not names:
+        licenses_dir = dist_info / "licenses"
+        if licenses_dir.is_dir():
+            names = [
+                path.relative_to(licenses_dir).as_posix()
+                for path in sorted(licenses_dir.rglob("*"))
+                if path.is_file()
+            ]
+    found: list[tuple[str, str]] = []
+    seen: set[Path] = set()
+    root = dist_info.resolve()
+    for name in names:
+        candidate = _safe_license_path(dist_info, name)
+        if candidate is None or not candidate.is_file():
+            continue
+        resolved = candidate.resolve()
+        try:
+            resolved.relative_to(root)
+        except ValueError:
+            continue
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        found.append((name, candidate.read_text(encoding="utf-8", errors="replace")))
+    return found
+
+
+def assess_license_files(texts: list[str]) -> Assessment | None:
+    """Classify bundled licence files. Any copyleft file fails the set."""
+    if not texts:
+        return None
+    parts = [assess_prose(text) for text in texts]
+    families: frozenset[str] = frozenset().union(*(part.families for part in parts))
+    if any(part.status == "copyleft" for part in parts):
+        return Assessment("copyleft", families)
+    if any(part.status == "unknown" for part in parts):
+        return Assessment("unknown", families)
+    return Assessment("permissive", frozenset())
+
+
 def _normalize_name(name: str) -> str:
     return name.lower().replace("-", "_").replace(".", "_")
 
@@ -370,9 +437,16 @@ def verdict_for(distribution: importlib.metadata.Distribution) -> Verdict:
     version = distribution.version
     expression, source = _declared_licence(metadata)
     if expression is None:
-        return Verdict(name, version, "", source, "reject", "no licence metadata")
-    prose_fallback = source == "license-field"
-    assessment = assess_expression_text(expression, prose_fallback=prose_fallback)
+        files = license_file_texts(distribution)
+        file_assessment = assess_license_files([text for _, text in files])
+        if file_assessment is None:
+            return Verdict(name, version, "", source, "reject", "no licence metadata")
+        expression = ", ".join(filename for filename, _ in files)
+        source = "license-file"
+        assessment = file_assessment
+    else:
+        prose_fallback = source == "license-field"
+        assessment = assess_expression_text(expression, prose_fallback=prose_fallback)
     if assessment.status == "permissive":
         return Verdict(name, version, expression, source, "ok", "")
     if assessment.status == "copyleft" and pathspec_mpl_allowance(name, expression):
