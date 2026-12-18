@@ -10,6 +10,8 @@ import quantplex as qpx
 
 The same notes are in the repository file `CHANGELOG.md`.
 
+- `quantplex.risk` imports with the standard library only. Framework subpackages load on access and name the `quantplex[risk]` install when that extra is missing. Book-core calculations are unchanged: this release still has none. The flat names reserved for them are recorded in the conventions.
+
 (changelog-0-0-2)=
 ## 0.0.2 - 2026-12-09
 

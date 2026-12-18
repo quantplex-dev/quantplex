@@ -8,7 +8,7 @@ import quantplex as qpx
 (risk-adjusted-performance-status)=
 ## Status
 
-quantplex 0.0.2 does not compute a Sharpe ratio or any other risk-adjusted statistic. `import quantplex as qpx` exposes `qpx.__version__` and nothing else.
+quantplex 0.0.2 does not compute a Sharpe ratio or any other risk-adjusted statistic. `import quantplex as qpx` exposes `qpx.__version__`. `qpx.risk` is a namespace and does not compute a Sharpe ratio.
 
 (risk-adjusted-performance-planned)=
 ## Planned for 0.1.0
@@ -99,4 +99,4 @@ No risk-adjusted function is implemented. The generated reference for the packag
    quantplex.__version__
 ```
 
-{ref}`api-quantplex` is the module page. {ref}`quantplex-version` is the only public name.
+{ref}`api-quantplex` is the module page. No risk-adjusted function is a public name in this release.
