@@ -67,6 +67,10 @@ jobs:
           ruff format --check .
       - name: Mypy
         run: mypy src
+      - name: Pyright
+        run: python -m pyright
+      - name: Stubtest
+        run: python -m mypy.stubtest quantplex.risk
       - name: Run examples
         run: |
           set -euo pipefail

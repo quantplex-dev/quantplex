@@ -31,4 +31,4 @@ None of those functions are implemented. The generated reference for the package
    quantplex.__version__
 ```
 
-{ref}`api-quantplex` is the module page. {ref}`quantplex-version` is the only public name.
+{ref}`api-quantplex` is the module page. No position or order function is a public name in this release.

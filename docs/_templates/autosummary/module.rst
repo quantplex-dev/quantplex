@@ -36,6 +36,16 @@
 .. autoexception:: {{ item }}
 
 {% endfor %}
+{% if modules %}
+.. rubric:: Subpackages
+
+.. autosummary::
+   :toctree:
+   :recursive:
+{% for item in modules|unique %}
+   {{ item }}
+{%- endfor %}
+{% endif %}
 {% if fullname == "quantplex" %}
 .. _quantplex-version:
 

@@ -14,7 +14,7 @@ print(qpx.__version__)
 
 ## Status
 
-This is an early placeholder release, published while the library is prepared for its first public version. It contains the package and its version number and nothing else. Do not build on it yet.
+This is an early placeholder release, published while the library is prepared for its first public version. It contains the package, its version number, and the `quantplex.risk` namespace. Importing that namespace does not require NumPy. It does not calculate anything yet. Do not build on it yet.
 
 The first working release will cover the topics of the book's opening chapters: returns, volatility, drawdown, the Sharpe ratio, positions, orders, pre-trade checks, option symbols and calendars.
 

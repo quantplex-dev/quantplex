@@ -56,6 +56,7 @@ def test_risk_extras_name_their_packages() -> None:
         "pytest-cov",
         "ruff",
         "mypy",
+        "pyright",
         "pandas-stubs",
         "types-pyyaml",
     }

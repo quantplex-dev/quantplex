@@ -31,4 +31,4 @@ No drawdown function is implemented. The generated reference for the package tha
    quantplex.__version__
 ```
 
-{ref}`api-quantplex` is the module page. {ref}`quantplex-version` is the only public name.
+{ref}`api-quantplex` is the module page. No drawdown function is a public name in this release.
