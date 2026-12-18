@@ -1,0 +1,154 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    name: core ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install the package with no extras
+        run: python -m pip install -e . pytest "numpy>=2.0" "pandas>=2.2.2"
+      - name: Test
+        run: python -m pytest
+
+  risk:
+    name: risk ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install risk and risk-dev
+        run: python -m pip install -e ".[risk,risk-dev]"
+      - name: Show the resolved NumPy and SciPy versions
+        run: |
+          python - << 'PY'
+          import numpy
+          import scipy
+          import sys
+
+          print(f"Python {sys.version.split()[0]}")
+          print(f"numpy {numpy.__version__}")
+          print(f"scipy {scipy.__version__}")
+          print("numpy 2.5.5 and scipy 1.18.1 require Python >=3.12.")
+          print("Python 3.11 resolves numpy 2.4.x and scipy 1.17.x.")
+          PY
+      - name: Test with coverage
+        run: python -m pytest --cov=quantplex --cov-report=term-missing
+      - name: Ruff
+        run: |
+          ruff check .
+          ruff format --check .
+      - name: Mypy
+        run: mypy src
+      - name: Run examples
+        run: |
+          set -euo pipefail
+          shopt -s globstar nullglob
+          scripts=(examples/**/*.py)
+          if [ ${#scripts[@]} -eq 0 ]; then
+            echo "examples/ has no scripts" >&2
+            exit 1
+          fi
+          for script in "${scripts[@]}"; do
+            python "$script"
+          done
+
+  risk-min:
+    name: risk min 3.12
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the oldest risk floors
+        run: python -m pip install -c .github/constraints/risk-min.txt -e ".[risk,risk-dev]"
+      - name: Show the pinned stack
+        run: |
+          python - << 'PY'
+          import arch
+          import numpy
+          import pandas
+          import scipy
+          import statsmodels
+
+          print(f"numpy {numpy.__version__}")
+          print(f"pandas {pandas.__version__}")
+          print(f"scipy {scipy.__version__}")
+          print(f"arch {arch.__version__}")
+          print(f"statsmodels {statsmodels.__version__}")
+          print("pandas 2.2.2 is pinned because statsmodels 0.14.0 errors on pandas 3.1.2.")
+          print("SciPy 1.13.1 has cp312 wheels and not cp313, so this lane is Python 3.12.")
+          PY
+      - name: Test
+        run: python -m pytest
+
+  licences:
+    name: licences ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install the risk extra only
+        run: python -m pip install -e ".[risk]"
+      - name: Show the resolved NumPy and SciPy versions
+        run: |
+          python - << 'PY'
+          import numpy
+          import scipy
+          import sys
+
+          print(f"Python {sys.version.split()[0]}")
+          print(f"numpy {numpy.__version__}")
+          print(f"scipy {scipy.__version__}")
+          print("numpy 2.5.5 and scipy 1.18.1 require Python >=3.12.")
+          print("Python 3.11 resolves numpy 2.4.x and scipy 1.17.x.")
+          PY
+      - name: Audit quantplex[risk] licences
+        run: python .github/scripts/check_licenses.py --extras risk
+      - name: Install risk-xcheck
+        run: |
+          set -euo pipefail
+          # QuantLib's CPython wheel is cp39-abi3, which pip installs on
+          # CPython 3.11–3.13. There is no cp313-specific wheel. A missing
+          # wheel fails this job. vollib is the maintained MIT distribution.
+          echo "QuantLib wheel note: cp39-abi3 manylinux (CPython 3.11–3.13); no cp313-specific tag."
+          python -m pip install --only-binary=QuantLib "QuantLib>=1.38" "vollib>=1.0.11"
+          python -c "import QuantLib, vollib; print('QuantLib', QuantLib.__version__)"
+      - name: Audit risk-xcheck licences
+        run: python .github/scripts/check_licenses.py --extras risk,risk-xcheck

@@ -95,8 +95,5 @@ if not {"dev", "latest"} <= _versions:
     raise RuntimeError("docs/_static/switcher.json must list dev and latest")
 if not any(re.fullmatch(r"\d+\.\d+\.\d+", entry["version"]) for entry in _switcher):
     raise RuntimeError("docs/_static/switcher.json must list a release version")
-if any(
-    "url" not in entry or "version" not in entry or "name" not in entry
-    for entry in _switcher
-):
+if any("url" not in entry or "version" not in entry or "name" not in entry for entry in _switcher):
     raise RuntimeError("switcher.json entries need name, version, and url")

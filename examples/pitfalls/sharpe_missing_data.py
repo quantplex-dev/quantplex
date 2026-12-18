@@ -6,8 +6,11 @@ function; this file does not import one.
     python examples/pitfalls/sharpe_missing_data.py
 
 The series and the rounded ratios are the ones quoted in
-docs/chapters/risk-adjusted-performance.md. NumPy 2.5.5 and pandas 3.1.2
-are the versions those quotes were measured on.
+docs/chapters/risk-adjusted-performance.md. Those quotes were measured on
+NumPy 2.5.5 and pandas 3.1.2. Percentage changes pass ``fill_method=None``,
+which is the pandas 3 default and the explicit opt-out on pandas 2.2, so
+2.2.2 and 3.x count the same three NaN returns. The pandas 2.2 default
+still forward-fills and would leave only the leading NaN.
 """
 
 from __future__ import annotations
@@ -25,12 +28,13 @@ RISK_FREE = 0.04
 PERIODS = 252
 
 
-def _check_stack() -> None:
-    if np.__version__ != "2.5.5" or pd.__version__ != "3.1.2":
-        raise RuntimeError(
-            "sharpe_missing_data.py was measured on NumPy 2.5.5 and pandas 3.1.2; "
-            f"this environment has NumPy {np.__version__} and pandas {pd.__version__}"
-        )
+def percent_change(series: pd.Series) -> pd.Series:
+    """Percentage change that does not fill a missing price.
+
+    pandas 2.2 still defaults to forward-fill. ``fill_method=None`` is the
+    opt-out on that release and the pandas 3 default.
+    """
+    return series.pct_change(fill_method=None)
 
 
 def pandas_sharpe(returns: pd.Series, *, risk_free: float, periods: int) -> float:
@@ -56,21 +60,20 @@ def build_prices() -> pd.Series:
 
 def naive_results() -> dict[str, object]:
     """Compute the naive cases. Does not call quantplex."""
-    _check_stack()
     warnings.simplefilter("ignore", RuntimeWarning)
     price = build_prices()
     convention = {"risk_free": RISK_FREE, "periods": PERIODS}
 
-    clean = price.pct_change().dropna()
+    clean = percent_change(price).dropna()
     gap = price.copy()
     gap.iloc[100] = np.nan
-    filled = gap.fillna(0).pct_change()
+    filled = percent_change(gap.fillna(0))
     filled_body = filled.iloc[1:]
     dropped = filled.replace([np.inf, -np.inf], np.nan).dropna()
-    one_nan = price.pct_change().dropna()
+    one_nan = percent_change(price).dropna()
     one_nan.iloc[100] = np.nan
-    from_gap = gap.pct_change()
-    forward = gap.ffill().pct_change().dropna()
+    from_gap = percent_change(gap)
+    forward = percent_change(gap.ffill()).dropna()
     finite = one_nan.dropna()
 
     return {
@@ -81,9 +84,7 @@ def naive_results() -> dict[str, object]:
         "filled_min": float(filled.min()),
         "filled_has_posinf": bool(np.isposinf(filled.to_numpy()).any()),
         "sharpe_inf_kept": pandas_sharpe(filled_body, **convention),
-        "pure_inf_kept": pure_python_sharpe(
-            [float(value) for value in filled_body], **convention
-        ),
+        "pure_inf_kept": pure_python_sharpe([float(value) for value in filled_body], **convention),
         "sharpe_inf_dropped": pandas_sharpe(dropped, **convention),
         "skipped_sharpe": pandas_sharpe(one_nan, **convention),
         "skipped_count": int(one_nan.count()),
@@ -133,11 +134,26 @@ def main() -> None:
     assert results["quantplex_public_names"] == []
     assert not hasattr(qpx, "sharpe_ratio")
     print("clean Sharpe", round(results["clean_sharpe"], 3), "n", results["clean_n"])
-    print("fillna(0) min", results["filled_min"], "inf kept NaN", "dropped", round(results["sharpe_inf_dropped"], 3))
-    print("one NaN return", round(results["skipped_sharpe"], 3), "using", results["skipped_count"], "of", results["skipped_length"])
+    print(
+        "fillna(0) min",
+        results["filled_min"],
+        "inf kept NaN",
+        "dropped",
+        round(results["sharpe_inf_dropped"], 3),
+    )
+    print(
+        "one NaN return",
+        round(results["skipped_sharpe"], 3),
+        "using",
+        results["skipped_count"],
+        "of",
+        results["skipped_length"],
+    )
     print("pct_change NaNs", results["pct_change_nan_count"])
     print("fillna(0) on returns", round(results["fillna_return_sharpe"], 3))
-    print("ffill gap return", results["ffill_gap_return"], "Sharpe", round(results["ffill_sharpe"], 3))
+    print(
+        "ffill gap return", results["ffill_gap_return"], "Sharpe", round(results["ffill_sharpe"], 3)
+    )
     print("quantplex", results["quantplex_version"], "has no Sharpe function")
 
 

@@ -48,7 +48,7 @@ On the complete series the clean Sharpe ratio is 0.443, from 251 returns.
 
 Putting one NaN into the return series, pandas still returns 0.381 and uses 250 of the 251 returns, because `mean` and `std` skip NaN. NumPy's {py:func}`numpy.mean` of the same values is NaN. The pure-Python formula is NaN too.
 
-`pct_change` on the price series with that one missing price yields three NaN returns: the leading return, the missing day, and the day after.
+`pct_change(..., fill_method=None)` on the price series with that one missing price yields three NaN returns: the leading return, the missing day, and the day after. pandas 2.2 still forward-fills by default, which leaves only the leading NaN; the script passes `fill_method=None` so 2.2.2 and 3.x agree.
 
 Filling the NaN return with 0 gives a Sharpe ratio of 0.379. Forward-filling the price gives a gap return of exactly 0.0 and a Sharpe ratio of 0.442.
 
@@ -80,7 +80,7 @@ python examples/pitfalls/sharpe_missing_data.py
 >>> import numpy as np
 >>> import pandas as pd
 >>> prices = pd.Series([100.0, float("nan"), 110.0])
->>> moved = prices.fillna(0).pct_change()
+>>> moved = prices.fillna(0).pct_change(fill_method=None)
 >>> float(moved.min()) == -1.0
 True
 >>> bool(np.isposinf(moved).any())
