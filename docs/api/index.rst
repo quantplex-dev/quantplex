@@ -54,8 +54,8 @@ Schema contracts exported by ``quantplex.risk.schema``:
    quantplex.risk.adapters.FactorModelAdapter
    quantplex.risk.policy.Policy
    quantplex.risk.policy.load_policy
+   quantplex.risk.policy.load_policy_yaml
    quantplex.risk.policy.diff_policies
-   quantplex.risk.schema.Policy
    quantplex.risk.schema.policy_checksum
 
 The version constant is :ref:`quantplex-version`.

@@ -67,6 +67,7 @@ risk-dev = [
     "pyright>=1.1.390",
     "pandas-stubs>=2.2",
     "types-PyYAML>=6.0",
+    "hatchling>=1.27",
 ]
 # Test-only numerical cross-checks. Not imported by the library.
 # QuantLib publishes a CPython cp39-abi3 manylinux wheel, which installs on

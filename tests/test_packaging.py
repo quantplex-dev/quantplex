@@ -10,6 +10,8 @@ import tomllib
 import zipfile
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -64,6 +66,7 @@ def test_risk_extras_name_their_packages() -> None:
         "pyright",
         "pandas-stubs",
         "types-pyyaml",
+        "hatchling",
     }
     assert _names(extras["risk-xcheck"]) == {"quantlib", "vollib"}
     assert any(spec.startswith("pandas>=") and "2.2.2" in spec for spec in extras["risk"])
@@ -93,7 +96,7 @@ def test_policy_schema_json_is_in_the_wheel_and_sdist(tmp_path: Path) -> None:
     with zipfile.ZipFile(wheels[0]) as archive:
         assert "quantplex/risk/resources/policy.schema.json" in archive.namelist()
 
-    _ensure_hatchling()
+    pytest.importorskip("hatchling")
     sdist = subprocess.run(
         [
             sys.executable,
@@ -111,16 +114,3 @@ def test_policy_schema_json_is_in_the_wheel_and_sdist(tmp_path: Path) -> None:
     with tarfile.open(archives[0], "r:gz") as archive:
         names = archive.getnames()
     assert any(name.endswith("quantplex/risk/resources/policy.schema.json") for name in names)
-
-
-def _ensure_hatchling() -> None:
-    try:
-        import hatchling  # noqa: F401
-    except ImportError:
-        installed = subprocess.run(
-            [sys.executable, "-m", "pip", "install", "hatchling"],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        assert installed.returncode == 0, installed.stderr
