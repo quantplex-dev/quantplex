@@ -25,17 +25,18 @@ __version__ = "0.0.2"
 """Package version string."""
 
 if _TYPE_CHECKING:
+    from quantplex import dates as dates
     from quantplex import risk as risk
 
 
 def __getattr__(name: str) -> _ModuleType:
-    """Load ``quantplex.risk`` on first access.
+    """Load ``quantplex.risk`` or ``quantplex.dates`` on first access.
 
     ``import quantplex`` itself does not import the risk namespace and does
-    not import NumPy.
+    not import NumPy. ``quantplex.dates`` uses the standard library only.
     """
-    if name == "risk":
-        module = _importlib.import_module("quantplex.risk")
-        globals()["risk"] = module
+    if name in {"risk", "dates"}:
+        module = _importlib.import_module(f"quantplex.{name}")
+        globals()[name] = module
         return module
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

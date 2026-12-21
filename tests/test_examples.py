@@ -14,7 +14,9 @@ import quantplex as qpx
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples"
 PITFALL = EXAMPLES / "pitfalls" / "sharpe_missing_data.py"
+GREEK_UNITS = EXAMPLES / "pitfalls" / "options_greek_units.py"
 PAGE = ROOT / "docs" / "chapters" / "risk-adjusted-performance.md"
+DERIVATIVES_PAGE = ROOT / "docs" / "chapters" / "derivatives.md"
 
 
 def _eager_public_names() -> None:
@@ -24,6 +26,7 @@ def _eager_public_names() -> None:
     import does not already list public names.
     """
     qpx.__dict__.pop("risk", None)
+    qpx.__dict__.pop("dates", None)
 
 
 def _load_sharpe():
@@ -49,12 +52,25 @@ def _require_example_stack() -> None:
         pytest.skip("pitfall example needs " + " and ".join(missing))
 
 
+def _require_risk_extra() -> None:
+    from quantplex.risk._optional import risk_extra_installed
+
+    if not risk_extra_installed():
+        pytest.skip("quantplex[risk] is not installed")
+
+
 def test_examples_run() -> None:
     _require_example_stack()
     _eager_public_names()
     scripts = sorted(EXAMPLES.rglob("*.py"))
     assert scripts, "examples/ has no scripts"
+    from quantplex.risk._optional import risk_extra_installed
+
+    extra = risk_extra_installed()
     for script in scripts:
+        if script.name == "options_greek_units.py" and not extra:
+            continue
+        _eager_public_names()
         runpy.run_path(str(script), run_name="__main__")
 
 
@@ -95,5 +111,49 @@ def test_pitfall_page_quotes_the_example() -> None:
         "exactly 0.0",
         "Sharpe ratio of 0.442",
         "2024-05-20",
+    ):
+        assert snippet in text, snippet
+
+
+def _load_greek_units():
+    spec = importlib.util.spec_from_file_location("options_greek_units", GREEK_UNITS)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {GREEK_UNITS}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_options_greek_units_example() -> None:
+    _require_example_stack()
+    _require_risk_extra()
+    results = _load_greek_units().unit_results()
+    assert round(results["price"], 12) == 9.826297782739
+    assert round(results["vega_per_1"], 12) == 37.759294329065
+    assert round(results["vega_per_0_01"], 12) == 0.377592943291
+    assert round(results["rho_per_1"], 12) == 51.350012298249
+    assert round(results["rho_per_0_01"], 12) == 0.513500122982
+    assert round(results["theta_per_year"], 12) == -5.731666947009
+    assert round(results["theta_per_calendar_day"], 12) == -0.015703197115
+    assert results["vega_ratio"] == 100.0
+    assert results["rho_ratio"] == 100.0
+    assert results["theta_ratio"] == 365.0
+    assert "vega_scale" in str(results["omitted_vega_scale"])
+
+
+def test_derivatives_page_quotes_the_example() -> None:
+    text = DERIVATIVES_PAGE.read_text(encoding="utf-8")
+    assert "(derivatives-pitfall)=" in text
+    for snippet in (
+        "vega per 1.00 37.759294329065",
+        "vega per 0.01 0.377592943291",
+        "theta per year -5.731666947009",
+        "theta per calendar day -0.015703197115",
+        "vega ratio 100.0",
+        "theta ratio 365.0",
+        "missing 1 required keyword-only argument: 'vega_scale'",
+        "vega and rho per 1%",
+        "Actual365Fixed",
+        "1e-10",
     ):
         assert snippet in text, snippet

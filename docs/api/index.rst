@@ -12,6 +12,9 @@ generated module page to ``api/_generated/`` when the docs are built.
 ``quantplex.risk`` is a namespace. Its framework subpackages are lazy. The
 generated module page lists them when the docs are built with the ``risk``
 extra installed. ``quantplex.risk.schema`` documents the table contracts.
+``quantplex.risk.derivatives`` documents European prices, Greeks, and
+implied volatility. ``quantplex.dates.year_fraction`` documents the
+day-count year fraction.
 This release has no book-core calculation functions.
 
 .. autosummary::
@@ -44,5 +47,13 @@ Schema contracts exported by ``quantplex.risk.schema``:
    quantplex.risk.schema.list_from_series
    quantplex.risk.schema.column_sum
    quantplex.risk.schema.check_on_missing
+   quantplex.risk.derivatives.european_price
+   quantplex.risk.derivatives.european_greeks
+   quantplex.risk.derivatives.implied_volatility
+   quantplex.risk.derivatives.bump_and_reprice_greeks
+   quantplex.risk.derivatives.price_option_contracts
+   quantplex.risk.derivatives.greeks_option_contracts
+   quantplex.risk.derivatives.implied_volatility_option_contracts
+   quantplex.dates.year_fraction
 
 The version constant is :ref:`quantplex-version`.
