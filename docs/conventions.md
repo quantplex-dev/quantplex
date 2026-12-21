@@ -8,9 +8,9 @@ import quantplex as qpx
 (conventions-status)=
 ## Status
 
-quantplex 0.0.2 does not apply the calculation rules on this page. There is no function to apply them to. They are written down so the first working release has one place to point at, and so other pages can link here instead of repeating them.
+quantplex 0.0.2 does not apply the book-core calculation rules on this page. There is no book-core function to apply them to. They are written down so the first working release has one place to point at, and so other pages can link here instead of repeating them.
 
-`import quantplex.risk` loads a namespace and does not import NumPy. Framework subpackages load on access. They do not calculate anything in this release.
+`import quantplex.risk` loads a namespace and does not import NumPy. Framework subpackages load on access. `quantplex.risk.schema` defines table contracts, identifier labels, and run records. Exposure, tracking, stress, and policy calculations are not in this release.
 
 (conventions-layers)=
 ## Two layers
@@ -49,7 +49,31 @@ Missing data is planned to stay missing. Nothing is filled in silence. A gap is 
 In the book core, an empty field becomes `None`. In the risk framework, a gap stays NaN or pandas `NA`, and the caller passes an explicit `on_missing` policy ({ref}`conventions-layers`). This page does not give a signature for that policy.
 :::
 
+The risk framework schema accepts `on_missing="raise"` and `on_missing="propagate"`. Sums never skip NaN or pandas `NA` in silence. `raise` rejects a missing value. `propagate` returns NaN. Skipping is not a policy.
+
 The effect of filling or skipping a gap, measured with pandas and NumPy, is {ref}`sharpe-missing-data`.
+
+(conventions-schema)=
+## Table contracts
+
+`quantplex.risk.schema` holds the read-only table contracts. Importing it requires the `risk` extra.
+
+A `TableSpec` declares, for every column, the name, dtype, nullability, and an explicit unit. Units include a currency amount, a decimal return, shares, and a weight as a decimal fraction. Validation also checks index uniqueness and timezone. Errors name the column or the constraint.
+
+`Positions` and `Constituents` are frozen. Construction copies the caller's frame and marks the stored copy read-only, including after the run record is attached. Access returns a fresh copy, so mutating the source frame or a returned frame does not change the contract.
+
+`as_of` is a `datetime.date` or a timezone-aware timestamp. A timezone-naive `datetime` or `Timestamp` is rejected. An aware timestamp is stored in UTC. Mixing a calendar date with a timezone-aware timestamp raises rather than comparing unequal in silence.
+
+Every output table carries a `RunRecord`: the hash of that exact table, input hashes, library and dependency versions, parameters including conventions and seed, snapshot metadata, and a caller-supplied timezone-aware UTC timestamp. Identical inputs produce identical records. The library does not fill the timestamp from the clock. If pandas `attrs` carries a record onto a derived table, verification recomputes the table hash and the record hash and rejects the record as stale.
+
+`series_from_list` and `list_from_series` convert between a book-core list, where a gap is `None`, and a framework series, where a gap is NaN.
+
+(conventions-identifiers)=
+## Identifier labels
+
+ISIN, FIGI, CUSIP, SEDOL, and ticker are vendor-neutral labels. The schema checks format and, where the scheme defines one, the check digit. Examples use synthetic labels with valid check digits.
+
+Identifier master data, including CUSIP and SEDOL, is licensed. Obtaining, storing, and using that data is the caller's own licensing responsibility. QuantPlex does not ship identifier master data.
 
 (conventions-keyword)=
 ## Keyword-only assumptions

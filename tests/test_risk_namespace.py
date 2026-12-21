@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import inspect
 import subprocess
 import sys
@@ -183,6 +184,8 @@ def test_missing_extra_names_the_install() -> None:
 def test_every_lazy_name_resolves(monkeypatch: pytest.MonkeyPatch) -> None:
     import quantplex.risk as risk
 
+    if importlib.util.find_spec("pandas") is None:
+        pytest.skip("schema contracts import pandas")
     monkeypatch.setattr(_optional, "require_risk_extra", lambda feature: None)
     for name in LAZY_SUBPACKAGES:
         sys.modules.pop(f"quantplex.risk.{name}", None)
