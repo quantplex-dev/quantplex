@@ -10,7 +10,7 @@ import quantplex as qpx
 
 quantplex 0.0.2 does not apply the book-core calculation rules on this page. There is no book-core function to apply them to. They are written down so the first working release has one place to point at, and so other pages can link here instead of repeating them.
 
-`import quantplex.risk` loads a namespace and does not import NumPy. Framework subpackages load on access. `quantplex.risk.schema` defines table contracts, identifier labels, and run records. Exposure, tracking, stress, and policy calculations are not in this release.
+`import quantplex.risk` loads a namespace and does not import NumPy. Framework subpackages load on access. `quantplex.risk.schema` defines table contracts, identifier labels, and run records. `quantplex.risk.tracking` measures live, target, and simulated tracking error and three-way P&L attribution. Exposure, stress, and policy calculations are not in this release.
 
 (conventions-layers)=
 ## Two layers

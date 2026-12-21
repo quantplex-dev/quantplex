@@ -47,12 +47,14 @@ class Unit(StrEnum):
     """Unit declared for one table column.
 
     ``WEIGHT`` is a decimal fraction, not a percent. ``DECIMAL_RETURN`` is a
-    decimal return, not a percent return. ``CURRENCY_AMOUNT`` is an amount in
-    the row's currency. ``SHARES`` is a share quantity.
+    decimal return, not a percent return. ``PERCENT_RETURN`` is a percent
+    return. ``CURRENCY_AMOUNT`` is an amount in the row's currency.
+    ``SHARES`` is a share quantity.
     """
 
     CURRENCY_AMOUNT = "currency_amount"
     DECIMAL_RETURN = "decimal_return"
+    PERCENT_RETURN = "percent_return"
     SHARES = "shares"
     WEIGHT = "weight"
     CURRENCY_CODE = "currency_code"
