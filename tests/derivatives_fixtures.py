@@ -36,6 +36,12 @@ def option_iv_frame(prices: list[float]):
     return frame
 
 
+def option_book_frame():
+    frame = option_contracts_frame()
+    frame["quantity"] = [10.0, -2.0, 2.0]
+    return frame
+
+
 def market_frame(*, reverse: bool = False):
     import pandas as pd
 

@@ -226,3 +226,87 @@ def test_resolved_risk_tree_has_no_allocation_solvers() -> None:
         return
     assert "statsmodels" in closure
     assert "scipy" in closure
+
+
+EXPIRY_PUBLIC_NAMES = (
+    "OPTION_BOOK_SPEC",
+    "EXPIRY_LADDER_SPEC",
+    "PIN_RISK_SPEC",
+    "GAMMA_PROFILE_SPEC",
+    "expiry_ladder",
+    "pin_risk_diagnostics",
+    "gamma_profile",
+)
+RATES_FX_PUBLIC_NAMES = (
+    "YieldCurve",
+    "YieldCurveError",
+    "CurrencyError",
+    "FxRateError",
+    "RatesFxError",
+    "CASHFLOWS_SPEC",
+    "CASHFLOW_PV_SPEC",
+    "DV01_SPEC",
+    "KEY_RATE_DV01_SPEC",
+    "FX_POSITIONS_SPEC",
+    "FX_RATES_SPEC",
+    "FX_DELTA_SPEC",
+    "present_value_cashflows",
+    "parallel_dv01",
+    "key_rate_dv01",
+    "option_rate_dv01",
+    "bump_and_reprice_dv01",
+    "bump_and_reprice_key_rate_dv01",
+    "fx_delta",
+    "bump_and_reprice_fx_delta",
+    "hat_weights",
+    "validate_iso_currency",
+)
+BLOCKED_PUBLIC_TOKENS = (
+    "optimize",
+    "rebalance",
+    "allocate",
+    "build_portfolio",
+    "target_weight",
+    "hedge",
+    "order",
+    "trade",
+)
+
+
+def test_expiry_and_rates_fx_modules_exist_and_stay_read_only() -> None:
+    expiry = SRC / "risk" / "derivatives" / "expiry.py"
+    rates_fx = SRC / "risk" / "derivatives" / "rates_fx.py"
+    assert expiry.is_file()
+    assert rates_fx.is_file()
+    for path in (expiry, rates_fx):
+        source = path.read_text(encoding="utf-8")
+        assert solver_violations(source, path=path) == []
+        lowered = source.lower()
+        for token in ("def hedge", "def target_hedge", "def build_order", "target_weight"):
+            assert token not in lowered
+        tree = ast.parse(source)
+        defined = {
+            node.name
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        }
+        for name in defined:
+            lowered_name = name.lower()
+            assert not any(token in lowered_name for token in BLOCKED_PUBLIC_TOKENS), name
+
+
+def test_expiry_and_rates_fx_public_names_are_exported() -> None:
+    try:
+        importlib.metadata.version("arch")
+    except importlib.metadata.PackageNotFoundError:
+        return
+    import quantplex.risk.derivatives as derivatives
+
+    for name in EXPIRY_PUBLIC_NAMES + RATES_FX_PUBLIC_NAMES:
+        assert name in derivatives.__all__
+        assert hasattr(derivatives, name)
+        lowered = name.lower()
+        assert not any(token in lowered for token in BLOCKED_PUBLIC_TOKENS), name
+    exported = set(derivatives.__all__)
+    assert "hedge" not in exported
+    assert "target_weight" not in exported

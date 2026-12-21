@@ -25,6 +25,22 @@ class TimeInputError(DerivativesError):
     """Valuation date, expiry, day count, and time to expiry were mixed or missing."""
 
 
+class YieldCurveError(DerivativesError):
+    """A yield-curve pillar, compounding, interpolation, or day-count contract failed."""
+
+
+class CurrencyError(DerivativesError):
+    """A currency code is not a validated ISO-4217 alphabetic code."""
+
+
+class FxRateError(DerivativesError):
+    """An FX quote is missing, mis-directed, or inconsistent with the base currency."""
+
+
+class RatesFxError(DerivativesError):
+    """A rates or FX sensitivity input failed validation."""
+
+
 class ImpliedVolatilityError(DerivativesError):
     """Implied volatility could not be returned.
 

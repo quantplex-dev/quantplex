@@ -50,6 +50,10 @@ _MAX_RATE_TIME = 700.0
 CONVENTIONS = "quantplex.risk.derivatives.v1"
 UNSET = object()
 RESERVED_INPUT_HASH_KEYS = frozenset({"contracts", "market", "parameters"})
+EXPIRY_RESERVED_INPUT_HASH_KEYS = RESERVED_INPUT_HASH_KEYS | frozenset({"spot_levels"})
+RATES_FX_RESERVED_INPUT_HASH_KEYS = RESERVED_INPUT_HASH_KEYS | frozenset(
+    {"cashflows", "positions", "curve", "fx_rates", "key_tenors", "option"}
+)
 _CALENDAR_DAY_DIVISORS = {
     "ACT/360": 360.0,
     "30/360": 360.0,
@@ -304,6 +308,20 @@ def require_as_of_on_or_after_valuation(*, as_of: object, valuation_date: object
         raise DerivativesError("as_of must not be before valuation_date")
 
 
+def protect_caller_input_hashes(
+    caller: Mapping[str, str] | None,
+    *,
+    reserved: frozenset[str] = RESERVED_INPUT_HASH_KEYS,
+) -> dict[str, str]:
+    """Return caller hashes after rejecting reserved library-owned keys."""
+    hashes = dict(caller or {})
+    blocked = sorted(key for key in hashes if key in reserved)
+    if blocked:
+        joined = ", ".join(blocked)
+        raise DerivativesError(f"input_hashes must not override reserved keys: {joined}")
+    return hashes
+
+
 def library_input_hashes(
     caller: Mapping[str, str] | None,
     *,
@@ -311,11 +329,7 @@ def library_input_hashes(
     market_hash: str | None = None,
 ) -> dict[str, str]:
     """Return input hashes with library-owned keys protected."""
-    hashes = dict(caller or {})
-    reserved = sorted(key for key in hashes if key in RESERVED_INPUT_HASH_KEYS)
-    if reserved:
-        joined = ", ".join(reserved)
-        raise DerivativesError(f"input_hashes must not override reserved keys: {joined}")
+    hashes = protect_caller_input_hashes(caller)
     hashes["contracts"] = contracts_hash
     if market_hash is not None:
         hashes["market"] = market_hash

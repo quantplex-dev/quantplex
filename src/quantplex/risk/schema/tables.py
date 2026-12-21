@@ -89,6 +89,17 @@ class Unit(StrEnum):
     RESIDUAL = "residual"
     FLAG = "flag"
     COUNT = "count"
+    NOTIONAL = "notional"
+    PIN_DISTANCE = "pin_distance"
+    SHARE_GAMMA = "share_gamma"
+    DOLLAR_GAMMA = "dollar_gamma"
+    LOCAL_CONVEXITY = "local_convexity"
+    ZERO_RATE = "zero_rate"
+    DISCOUNT_FACTOR = "discount_factor"
+    DV01 = "dv01_pnl_per_plus_1bp"
+    FX_DELTA = "fx_delta_base_pnl_per_move_pct"
+    BASIS_POINT = "basis_point"
+    PERCENT_MOVE = "percent_move"
 
 
 @dataclass(frozen=True)

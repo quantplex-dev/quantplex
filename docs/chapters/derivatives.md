@@ -8,7 +8,7 @@ import quantplex as qpx
 (derivatives-status)=
 ## Status
 
-`quantplex.risk.derivatives` prices European options, reports analytic Greeks, solves implied volatility, revalues a spot-by-vol grid, and diagnoses SVI volatility surfaces. Importing that subpackage requires the `risk` extra. `import quantplex` and `import quantplex.risk` stay dependency-free.
+`quantplex.risk.derivatives` prices European options, reports analytic Greeks, solves implied volatility, revalues a spot-by-vol grid, diagnoses SVI volatility surfaces, reports expiry ladders, and measures rates and FX sensitivities. Importing that subpackage requires the `risk` extra. `import quantplex` and `import quantplex.risk` stay dependency-free.
 
 The functions report. They do not construct hedges or emit orders.
 
@@ -29,7 +29,7 @@ Time to expiry is either:
 
 The two forms are mutually exclusive. The library never reads the clock. `day_count` has no default. Pass `calendar=None` when the day count does not use a calendar.
 
-`risk_free_rate` is a flat continuously compounded rate. A rate curve is outside this module. `dividend_yield` is a continuous yield. Discrete dividends are outside this module. `borrow_cost` is a continuous borrow cost. The cost of carry is
+`risk_free_rate` is a flat continuously compounded rate in the pricing, Greeks, implied-volatility, and revaluation functions. Rate-curve measurement lives in the rates and FX section below. `dividend_yield` is a continuous yield. Discrete dividends are outside this module. `borrow_cost` is a continuous borrow cost. The cost of carry is
 
 \[
 b = r - q - \text{borrow\_cost}.
@@ -168,6 +168,45 @@ Calendar arbitrage requires total variance `w(k, T)` to be non-decreasing in `T`
 
 The calibration module is the measurement use of `scipy.optimize` named by the read-only boundary. It does not return target weights, hedges, or orders.
 
+(derivatives-expiry)=
+## Expiry ladder, pin risk, and gamma profile
+
+`expiry_ladder`, `pin_risk_diagnostics`, and `gamma_profile` report a European option book. Phase 1 supports `european` only. Any other `exercise_style` raises `NotImplementedError`.
+
+The book table requires `quantity` in addition to the option-contract columns. Rows align by identifier. `group_by` is required: `expiry_date` groups by the contract expiry, and `day_count_bucket` groups by `dates.year_fraction` against required strictly increasing `bucket_edges`.
+
+Each ladder row reports notional `quantity * contract_multiplier * spot`, row count, delta, gamma, vega, and theta. `contract_count` is the signed net quantity. `pin_contract_count` is the unsigned gross quantity `abs(quantity)` of contracts inside the pin band. `vega_scale` and `theta_period` are required. Pin-risk proximity uses `pin_distance = abs(spot - strike)` against a required `pin_band`. Gamma concentration near expiry uses a required `near_expiry_year_fraction`. `gamma_concentration` is the near-expiry gross `abs(gamma)` share of total gross `abs(gamma)`, in `[0, 1]` when total gross gamma is positive, and `0` when total gross gamma is `0`.
+
+`gamma_profile` evaluates signed share gamma, dollar gamma (`share_gamma * evaluated spot`), and local convexity on an explicit `spot_levels` grid. `spot_level_mode` is `absolute` or `relative_to_contract`. Local convexity is the central second difference of book value over a required `local_spot_step`. Every output table carries a `RunRecord` with those conventions and the input hashes.
+
+These functions report. They do not return hedge ratios, target hedges, or orders.
+
+(derivatives-rates-fx)=
+## Yield curve, DV01, and FX delta
+
+`YieldCurve` is a frozen contract. It stores:
+
+* `as_of`, a calendar date or a timezone-aware UTC timestamp. The clock is never read;
+* strictly increasing positive pillar tenors, or pillar dates converted with {py:func}`quantplex.dates.year_fraction`;
+* finite zero rates;
+* `compounding`: `continuous`, `annual`, `semiannual`, or `simple`;
+* `interpolation`: `linear_zero` or `log_linear_df`;
+* `day_count` and `calendar`, reused from `quantplex.risk.schema.dates.year_fraction`.
+
+Unsorted or duplicate pillars, booleans, NaN, infinities, negative maturities, unknown conventions, and pillar zeros that do not produce a finite positive discount factor raise typed errors. Beyond the first or last pillar the curve uses flat-zero extrapolation. The curve returns a zero rate and a discount factor, and it prices cashflow schedules, zero-coupon bonds, coupon bonds, and European options. An option uses the continuously compounded rate equivalent to the curve zero at the option tenor.
+
+DV01 is the P&L of a +1bp move:
+
+\[
+\mathrm{DV01} = \frac{\mathrm{PV}(\mathrm{curve} + \mathrm{bump\_bp}) - \mathrm{PV}(\mathrm{curve})}{\mathrm{bump\_bp}}.
+\]
+
+`bump_bp` is required and strictly positive. A long bond therefore reports a negative DV01 when rates rise. Key-rate DV01 uses triangular hat weights on required `key_tenors`. Missing key tenors are inserted on the curve at the interpolated base zero before each key-rate bump, so a cashflow at a key tenor that is not a curve pillar still receives a non-zero key-rate DV01. The hat weights sum to 1 at every tenor, so the sum of key-rate DV01s reconciles with parallel DV01 up to second-order convexity, about `1e-6` at a 1bp bump. `bump_and_reprice_dv01` and `bump_and_reprice_key_rate_dv01` recompute the same figures by direct bump-and-reprice.
+
+FX quotes use ISO-4217 alphabetic codes, a declared `base_currency`, and quote direction `base_per_foreign`: units of base currency per one unit of foreign currency. FX delta is base-currency P&L for a required `move_pct`. `move_pct=1.0` means a +1% foreign-currency appreciation. A foreign position without a supplied rate raises `FxRateError`. A supplied same-currency rate must be `1.0`. `bump_and_reprice_fx_delta` recomputes the same P&L.
+
+These functions report. They do not construct hedges or emit orders.
+
 (derivatives-api)=
 ## API
 
@@ -186,6 +225,18 @@ The calibration module is the measurement use of `scipy.optimize` named by the r
    quantplex.risk.derivatives.validate_svi_slice
    quantplex.risk.derivatives.validate_svi_surface
    quantplex.risk.derivatives.calibrate_svi
+   quantplex.risk.derivatives.expiry_ladder
+   quantplex.risk.derivatives.pin_risk_diagnostics
+   quantplex.risk.derivatives.gamma_profile
+   quantplex.risk.derivatives.YieldCurve
+   quantplex.risk.derivatives.present_value_cashflows
+   quantplex.risk.derivatives.parallel_dv01
+   quantplex.risk.derivatives.key_rate_dv01
+   quantplex.risk.derivatives.option_rate_dv01
+   quantplex.risk.derivatives.fx_delta
+   quantplex.risk.derivatives.bump_and_reprice_dv01
+   quantplex.risk.derivatives.bump_and_reprice_key_rate_dv01
+   quantplex.risk.derivatives.bump_and_reprice_fx_delta
    quantplex.risk.derivatives.EuropeanGreeks
    quantplex.risk.derivatives.ImpliedVolatilityResult
    quantplex.risk.derivatives.SviSliceDiagnostics
