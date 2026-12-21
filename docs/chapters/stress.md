@@ -91,7 +91,7 @@ python examples/pitfalls/naive_sqrt_t_var.py
 (stress-backtest)=
 ## VaR backtests
 
-`var_backtest` aligns decimal returns and positive-loss VaR forecasts by UTC timestamp label. An exception is \(I_t = 1(L_t > \mathrm{VaR}_t)\) with \(L = -\text{return}\). A boolean or 0/1 exception series can be supplied instead. Naive timestamps, duplicate labels, booleans where a number is required, `float32`, infinities, and NaN under `on_missing="raise"` are rejected.
+`var_backtest` aligns decimal returns and positive-loss VaR forecasts by UTC timestamp label. An exception is \(I_t = 1(L_t > \mathrm{VaR}_t)\) with \(L = -\text{return}\). A boolean or 0/1 exception series can be supplied instead. Observations with timestamps strictly before `as_of` are kept, matching the R11 estimation cutoff. Missing and non-finite values are validated only on that pre-`as_of` window. Naive timestamps, duplicate labels, booleans where a number is required, `float32`, infinities, and NaN under `on_missing="raise"` are rejected. Under `on_missing="propagate"`, NaN slots stay in place: rows are not dropped, and Christoffersen does not count a transition across a missing timestamp. Statistics then propagate NaN.
 
 Kupiec's proportion-of-failures statistic is
 
@@ -101,7 +101,7 @@ Kupiec's proportion-of-failures statistic is
 
 with \(p = 1 - \text{confidence}\) and \(\hat{p} = x / n\). The identity \(0 \cdot \log 0 = 0\) keeps the zero-exception and all-exception cases finite. The p-value is the `chi2(df=1)` survival probability.
 
-Christoffersen independence uses the chronological transition counts \(n_{00}\), \(n_{01}\), \(n_{10}\), and \(n_{11}\). The same \(0 \cdot \log 0 = 0\) identity keeps a sample with no consecutive exceptions finite. Conditional coverage is \(\mathrm{LR}_{\mathrm{cc}} = \mathrm{LR}_{\mathrm{pof}} + \mathrm{LR}_{\mathrm{ind}}\), with a `chi2(df=2)` p-value. When \(n < 2\), the status is `insufficient_data`. When \(n_{00}+n_{01}=0\) or \(n_{10}+n_{11}=0\), including a sample with zero exceptions or with every observation an exception, the status is `undefined` and the reason is reported. Those cases do not return NaN with status `ok`.
+Christoffersen independence uses the chronological transition counts \(n_{00}\), \(n_{01}\), \(n_{10}\), and \(n_{11}\) from the \(T-1\) adjacent pairs in a sample of \(T\) observations. The same \(0 \cdot \log 0 = 0\) identity keeps a sample with no consecutive exceptions finite. Conditional coverage combines Kupiec on all \(T\) observations with Christoffersen independence on those \(T-1\) transitions: \(\mathrm{LR}_{\mathrm{cc}} = \mathrm{LR}_{\mathrm{pof}} + \mathrm{LR}_{\mathrm{ind}}\), with a `chi2(df=2)` p-value. When \(n < 2\), the status is `insufficient_data`. When \(n_{00}+n_{01}=0\) or \(n_{10}+n_{11}=0\), including a sample with zero exceptions or with every observation an exception, the status is `undefined` and the reason is reported. Those cases do not return NaN with status `ok`.
 
 Every backtest reports `n_exceptions`, `expected_exceptions = n * (1 - confidence)`, `n_obs`, and `observed_rate`. `min_n_warning` is set when `expected_exceptions < 5` or `n_obs < 250`. Kupiec and Christoffersen have low power at those sample sizes. A 250-day window at 99% VaR expects 2.5 exceptions, so a non-rejection is weak evidence that the VaR forecast is calibrated.
 
@@ -110,7 +110,7 @@ Every backtest reports `n_exceptions`, `expected_exceptions = n * (1 - confidenc
 
 `basel_traffic_light` is scoped to `n_obs == 250` and `confidence == 0.99`. Green is 0–4 exceptions, yellow is 5–9, and red is 10 or more. Any other window length or confidence raises `TrafficLightError`.
 
-`binomial_traffic_light` derives zones for any `(n_obs, confidence)` from binomial cumulative probabilities. The default cut-offs follow the Basel construction: yellow at 0.95 and red at 0.9999, both caller-overridable. Called with `(250, 0.99)` it reproduces the Basel zones. The report also carries the exact upper-tail and two-sided binomial p-values.
+`binomial_traffic_light` derives zones for any `(n_obs, confidence)` from binomial cumulative probabilities. The default cut-offs follow the Basel construction: yellow at 0.95 and red at 0.9999, both caller-overridable. Called with `(250, 0.99)` it reproduces the Basel zones. Zero exceptions never enter the yellow or red zone. The report also carries the exact upper-tail \(P(X \ge k)\) and two-sided binomial p-values.
 
 (stress-clustering-pitfall)=
 ## Pitfall: exception clustering

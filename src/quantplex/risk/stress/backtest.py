@@ -31,19 +31,21 @@ from quantplex.risk.schema.provenance import RunRecord, hash_table, verify_run_r
 from quantplex.risk.schema.tables import Unit, check_on_missing
 from quantplex.risk.stress._common import (
     LOSS_SIGN_CONVENTION,
+    as_of_cutoff,
     as_of_value,
     attach_output,
-    canonical_returns,
     freeze_copy,
     hash_mapping,
     hash_returns,
     merge_parameters,
     parse_confidence,
+    parse_returns_structure,
     require_finite_number,
     require_int,
     require_utc_index,
     snapshot_label,
     stamp_units,
+    validate_return_values,
 )
 from quantplex.risk.stress.errors import (
     BacktestError,
@@ -88,10 +90,16 @@ def _count_log(count: int, probability: float) -> float:
     return float(count) * math.log(probability)
 
 
+def _clean_zero(value: float) -> float:
+    """Return ``0.0`` for a signed zero or a tiny negative rounding residue."""
+    if value == 0.0 or (value < 0.0 and value > -1e-12):
+        return 0.0
+    return value
+
+
 def _chi2_pvalue(statistic: float, *, df: int) -> float:
     """Return the chi-squared survival probability of ``statistic``."""
-    if statistic < 0.0 and statistic > -1e-12:
-        statistic = 0.0
+    statistic = _clean_zero(statistic)
     if statistic < 0.0 or not math.isfinite(statistic):
         raise BacktestError("likelihood-ratio statistic must be finite and non-negative")
     if df == 1:
@@ -105,22 +113,39 @@ def _chi2_pvalue(statistic: float, *, df: int) -> float:
     return pvalue
 
 
-def _binom_pmf(k: int, n: int, probability: float) -> float:
-    """Return the binomial probability mass at ``k``."""
+def _binom_log_pmf(k: int, n: int, probability: float) -> float:
+    """Return ``log P(X = k)`` for ``X ~ Binomial(n, probability)``."""
     if k < 0 or k > n:
-        return 0.0
+        return float("-inf")
     if probability <= 0.0:
-        return 1.0 if k == 0 else 0.0
+        return 0.0 if k == 0 else float("-inf")
     if probability >= 1.0:
-        return 1.0 if k == n else 0.0
-    log_pmf = (
+        return 0.0 if k == n else float("-inf")
+    return (
         math.lgamma(n + 1)
         - math.lgamma(k + 1)
         - math.lgamma(n - k + 1)
         + k * math.log(probability)
         + (n - k) * math.log(1.0 - probability)
     )
+
+
+def _binom_pmf(k: int, n: int, probability: float) -> float:
+    """Return the binomial probability mass at ``k``."""
+    log_pmf = _binom_log_pmf(k, n, probability)
+    if not math.isfinite(log_pmf):
+        return 0.0
     return math.exp(log_pmf)
+
+
+def _logsumexp(values: Sequence[float]) -> float:
+    """Return ``log(sum(exp(v) for v in values))`` with a stable shift."""
+    finite = [value for value in values if math.isfinite(value)]
+    if not finite:
+        return float("-inf")
+    peak = max(finite)
+    total = sum(math.exp(value - peak) for value in finite)
+    return peak + math.log(total)
 
 
 def _binom_cdf(k: int, n: int, probability: float) -> float:
@@ -136,12 +161,15 @@ def _binom_cdf(k: int, n: int, probability: float) -> float:
 
 
 def _binom_upper_tail(k: int, n: int, probability: float) -> float:
-    """Return ``P(X >= k)`` for ``X ~ Binomial(n, probability)``."""
+    """Return ``P(X >= k)`` by a log-sum-exp of the upper masses."""
     if k <= 0:
         return 1.0
     if k > n:
         return 0.0
-    return max(0.0, 1.0 - _binom_cdf(k - 1, n, probability))
+    log_tail = _logsumexp([_binom_log_pmf(count, n, probability) for count in range(k, n + 1)])
+    if not math.isfinite(log_tail):
+        return 0.0
+    return min(1.0, math.exp(log_tail))
 
 
 def _binom_two_sided(k: int, n: int, probability: float) -> float:
@@ -221,16 +249,21 @@ def kupiec_lr_pof(*, n_exceptions: int, n_obs: int, confidence: float) -> float:
         _xlog_ratio(n_exceptions, p, p_hat)
         + _xlog_ratio(n_obs - n_exceptions, 1.0 - p, 1.0 - p_hat)
     )
-    if statistic < 0.0 and statistic > -1e-12:
-        return 0.0
-    return statistic
+    return _clean_zero(statistic)
 
 
-def transition_counts(indicators: Sequence[int]) -> tuple[int, int, int, int]:
-    """Return chronological transition counts ``n00``, ``n01``, ``n10``, ``n11``."""
+def transition_counts(indicators: Sequence[float | int]) -> tuple[int, int, int, int]:
+    """Return chronological transition counts ``n00``, ``n01``, ``n10``, ``n11``.
+
+    A missing indicator breaks the chain. Transitions are never counted across
+    a NaN slot, so non-adjacent timestamps are not stitched together.
+    """
     n00 = n01 = n10 = n11 = 0
     previous: int | None = None
     for value in indicators:
+        if _is_missing(value):
+            previous = None
+            continue
         current = int(value)
         if current not in {0, 1}:
             raise BacktestError("exception indicators must be 0 or 1")
@@ -293,10 +326,12 @@ def christoffersen_independence(
         + _count_log(n10, 1.0 - pi1)
         + _count_log(n11, pi1)
     )
-    statistic = -2.0 * (log_null - log_alt)
-    if statistic < 0.0 and statistic > -1e-12:
-        statistic = 0.0
+    statistic = _clean_zero(-2.0 * (log_null - log_alt))
     return _STATUS_OK, None, statistic, _chi2_pvalue(statistic, df=1)
+
+
+def _is_bool(value: object) -> bool:
+    return isinstance(value, (bool, np.bool_))
 
 
 def _is_missing(value: object) -> bool:
@@ -308,7 +343,23 @@ def _is_missing(value: object) -> bool:
         result = pd.isna(value)
     except (TypeError, ValueError):
         return False
-    return bool(result) if isinstance(result, (bool, int)) else False
+    return bool(result) if isinstance(result, (bool, int, np.bool_)) else False
+
+
+def _slice_before_as_of(
+    raw_values: list[object],
+    utc_index: pd.DatetimeIndex,
+    *,
+    as_of: object,
+) -> tuple[list[object], pd.DatetimeIndex]:
+    """Keep observations with timestamps strictly before ``as_of``."""
+    cutoff = as_of_cutoff(as_of)
+    mask = utc_index < cutoff
+    history_values = [raw_values[position] for position, keep in enumerate(mask) if bool(keep)]
+    history_index = utc_index[mask]
+    if hasattr(history_index, "as_unit"):
+        history_index = history_index.as_unit("ns")
+    return history_values, history_index
 
 
 def _series_values(series: object) -> list[object]:
@@ -321,14 +372,13 @@ def _series_values(series: object) -> list[object]:
     return values
 
 
-def canonical_numeric_series(
+def parse_numeric_structure(
     values: object,
     *,
     label: str,
     column: str,
-    on_missing: Literal["raise", "propagate"],
-) -> pd.Series:
-    """Return a validated float64 series with a unique sorted UTC index."""
+) -> tuple[list[object], pd.DatetimeIndex]:
+    """Validate numeric-series structure and the UTC index without checking values."""
     raw_values: list[object]
     raw_index: pd.Index
     raw_dtype: str
@@ -360,12 +410,24 @@ def canonical_numeric_series(
         raise BacktestError(f"{label} dtype must be float64, got float32")
     if raw_dtype in {"bool", "boolean"}:
         raise BacktestError(f"{label} must not be boolean")
+    return raw_values, require_utc_index(raw_index, label=label)
 
-    utc_index = require_utc_index(raw_index, label=label)
+
+def canonical_numeric_series(
+    values: object,
+    *,
+    label: str,
+    column: str,
+    on_missing: Literal["raise", "propagate"],
+    as_of: object,
+) -> pd.Series:
+    """Return a validated float64 series sliced strictly before ``as_of``."""
+    raw_values, utc_index = parse_numeric_structure(values, label=label, column=column)
+    raw_values, utc_index = _slice_before_as_of(raw_values, utc_index, as_of=as_of)
     cleaned_values: list[float] = []
     for position, value in enumerate(raw_values):
         item_label = f"{label}[{position}]"
-        if isinstance(value, bool):
+        if _is_bool(value):
             raise BacktestError(f"{item_label} must not be boolean")
         if _is_missing(value):
             if on_missing == "raise":
@@ -379,12 +441,8 @@ def canonical_numeric_series(
     return cleaned
 
 
-def canonical_exceptions(
-    values: object,
-    *,
-    on_missing: Literal["raise", "propagate"],
-) -> pd.Series:
-    """Return a boolean exception-indicator series with a UTC index."""
+def parse_exception_structure(values: object) -> tuple[list[object], pd.DatetimeIndex, str]:
+    """Validate exception-series structure and the UTC index without checking values."""
     raw_values: list[object]
     raw_index: pd.Index
     raw_dtype: str
@@ -408,11 +466,20 @@ def canonical_exceptions(
         raw_dtype = str(picked.dtype)
     else:
         raise BacktestError("exceptions must be a pandas Series or DataFrame")
-
     if raw_dtype == "float32":
         raise BacktestError("exceptions dtype must not be float32")
+    return raw_values, require_utc_index(raw_index, label="exceptions"), raw_dtype
 
-    utc_index = require_utc_index(raw_index, label="exceptions")
+
+def canonical_exceptions(
+    values: object,
+    *,
+    on_missing: Literal["raise", "propagate"],
+    as_of: object,
+) -> pd.Series:
+    """Return a boolean exception-indicator series sliced strictly before ``as_of``."""
+    raw_values, utc_index, _raw_dtype = parse_exception_structure(values)
+    raw_values, utc_index = _slice_before_as_of(raw_values, utc_index, as_of=as_of)
     flags: list[float] = []
     for position, value in enumerate(raw_values):
         item_label = f"exceptions[{position}]"
@@ -421,14 +488,17 @@ def canonical_exceptions(
                 raise MissingDataError("exception")
             flags.append(float("nan"))
             continue
-        if isinstance(value, bool):
-            flags.append(1.0 if value else 0.0)
+        if _is_bool(value):
+            flags.append(1.0 if bool(value) else 0.0)
             continue
-        if isinstance(value, (int, np.integer)) and not isinstance(value, bool):
+        if isinstance(value, (int, np.integer)) and not _is_bool(cast(Any, value)):
             number = int(cast(Any, value))
             if number not in {0, 1}:
                 raise BacktestError(f"{item_label} must be boolean or 0/1")
             flags.append(float(number))
+            continue
+        if isinstance(value, (float, np.floating)) and float(cast(Any, value)) in {0.0, 1.0}:
+            flags.append(float(cast(Any, value)))
             continue
         raise BacktestError(f"{item_label} must be boolean or 0/1")
     cleaned = pd.Series(flags, index=utc_index, name="exception", dtype="float64")
@@ -480,6 +550,8 @@ def exception_indicators(
         if _is_missing(observed) or _is_missing(forecast):
             if on_missing == "raise":
                 raise MissingDataError("return" if _is_missing(observed) else "var")
+            flags.append(float("nan"))
+            index.append(pd.Timestamp(stamp))
             continue
         loss = -float(observed)
         flags.append(1.0 if loss > float(forecast) else 0.0)
@@ -702,9 +774,80 @@ class BacktestReport:
         """Check that stored tables still match their run records and scalars."""
         record = verify_run_record(self._summary, self._run)
         verify_run_record(self._exceptions)
-        table_exceptions = int(cast(Any, self._summary.loc["kupiec", "n_exceptions"]))
-        if table_exceptions != self._n_exceptions:
-            raise BacktestError("stored exception count does not match the summary table")
+        _assert_equal(self._summary.loc["kupiec", "n_obs"], self._n_obs, label="n_obs")
+        _assert_equal(
+            self._summary.loc["kupiec", "n_exceptions"], self._n_exceptions, label="n_exceptions"
+        )
+        _assert_equal(
+            self._summary.loc["kupiec", "expected_exceptions"],
+            self._expected_exceptions,
+            label="expected_exceptions",
+        )
+        _assert_equal(
+            self._summary.loc["kupiec", "observed_rate"],
+            self._observed_rate,
+            label="observed_rate",
+        )
+        _assert_equal(
+            self._summary.loc["kupiec", "confidence"], self._confidence, label="confidence"
+        )
+        _assert_equal(self._summary.loc["kupiec", "statistic"], self._lr_pof, label="lr_pof")
+        _assert_equal(self._summary.loc["kupiec", "p_value"], self._pof_pvalue, label="pof_pvalue")
+        _assert_equal(self._summary.loc["kupiec", "df"], 1, label="kupiec_df")
+        kupiec_status = _STATUS_INSUFFICIENT if _is_missing(self._lr_pof) else _STATUS_OK
+        _assert_equal(self._summary.loc["kupiec", "status"], kupiec_status, label="kupiec_status")
+        _assert_equal(
+            self._summary.loc["christoffersen_ind", "status"],
+            self._christoffersen_status,
+            label="christoffersen_status",
+        )
+        _assert_equal(
+            self._summary.loc["christoffersen_cc", "status"],
+            self._christoffersen_status,
+            label="conditional_coverage_status",
+        )
+        _assert_equal(
+            self._summary.loc["christoffersen_ind", "reason"],
+            self._christoffersen_reason or "",
+            label="christoffersen_reason",
+        )
+        _assert_equal(self._summary.loc["kupiec", "n00"], self._n00, label="n00")
+        _assert_equal(self._summary.loc["kupiec", "n01"], self._n01, label="n01")
+        _assert_equal(self._summary.loc["kupiec", "n10"], self._n10, label="n10")
+        _assert_equal(self._summary.loc["kupiec", "n11"], self._n11, label="n11")
+        _assert_equal(
+            self._summary.loc["christoffersen_ind", "statistic"], self._lr_ind, label="lr_ind"
+        )
+        _assert_equal(
+            self._summary.loc["christoffersen_ind", "p_value"],
+            self._ind_pvalue,
+            label="ind_pvalue",
+        )
+        _assert_equal(
+            self._summary.loc["christoffersen_cc", "statistic"], self._lr_cc, label="lr_cc"
+        )
+        _assert_equal(
+            self._summary.loc["christoffersen_cc", "p_value"], self._cc_pvalue, label="cc_pvalue"
+        )
+        _assert_equal(self._summary.loc["christoffersen_cc", "df"], 2, label="cc_df")
+        _assert_equal(
+            self._summary.loc["kupiec", "min_n_warning"],
+            self._min_n_warning,
+            label="min_n_warning",
+        )
+        _assert_equal(
+            self._summary.loc["kupiec", "min_n_warning_message"],
+            self._min_n_warning_message or "",
+            label="min_n_warning_message",
+        )
+        if "exception" in self._exceptions.columns:
+            observed = [
+                None if _is_missing(value) else int(value)
+                for value in self._exceptions["exception"].tolist()
+            ]
+            counted = sum(1 for value in observed if value == 1)
+            if counted != self._n_exceptions:
+                raise BacktestError("stored exceptions do not match n_exceptions")
         return record
 
 
@@ -804,16 +947,81 @@ class TrafficLightReport:
         return self._on_missing
 
     def verify(self) -> RunRecord:
-        """Check that the stored summary still matches the run record."""
+        """Check that the stored summary still matches the run record and scalars."""
         record = verify_run_record(self._summary, self._run)
-        if str(self._summary.loc["zone", "value"]) != self._zone:
-            raise TrafficLightError("stored zone does not match the summary table")
+        _assert_equal(self._summary.loc["zone", "value"], self._zone, label="zone")
+        _assert_equal(
+            self._summary.loc["n_exceptions", "value"], self._n_exceptions, label="n_exceptions"
+        )
+        _assert_equal(self._summary.loc["n_obs", "value"], self._n_obs, label="n_obs")
+        _assert_equal(
+            self._summary.loc["confidence", "value"], self._confidence, label="confidence"
+        )
+        _assert_equal(self._summary.loc["helper", "value"], self._helper, label="helper")
+        _assert_equal(
+            self._summary.loc["yellow_cutoff", "value"],
+            self._yellow_cutoff,
+            label="yellow_cutoff",
+        )
+        _assert_equal(
+            self._summary.loc["red_cutoff", "value"], self._red_cutoff, label="red_cutoff"
+        )
+        _assert_equal(
+            self._summary.loc["yellow_start", "value"], self._yellow_start, label="yellow_start"
+        )
+        _assert_equal(self._summary.loc["red_start", "value"], self._red_start, label="red_start")
+        _assert_equal(self._summary.loc["cdf", "value"], self._cdf, label="cdf")
+        _assert_equal(
+            self._summary.loc["binomial_pvalue_upper", "value"],
+            self._binomial_pvalue_upper,
+            label="binomial_pvalue_upper",
+        )
+        _assert_equal(
+            self._summary.loc["binomial_pvalue_two_sided", "value"],
+            self._binomial_pvalue_two_sided,
+            label="binomial_pvalue_two_sided",
+        )
         return record
 
 
+def _assert_equal(actual: object, expected: object, *, label: str) -> None:
+    """Raise when a stored table field does not match the report scalar."""
+    if expected is None or _is_missing(expected):
+        if actual is None or _is_missing(actual):
+            return
+        raise BacktestError(f"stored {label} does not match the report")
+    if isinstance(expected, bool) or _is_bool(cast(Any, expected)):
+        if bool(actual) is bool(expected):
+            return
+        raise BacktestError(f"stored {label} does not match the report")
+    if isinstance(expected, (int, np.integer)) and not _is_bool(cast(Any, expected)):
+        if int(cast(Any, actual)) == int(cast(Any, expected)) and not _is_missing(actual):
+            return
+        raise BacktestError(f"stored {label} does not match the report")
+    if isinstance(expected, float):
+        try:
+            number = float(cast(Any, actual))
+        except (TypeError, ValueError) as exc:
+            raise BacktestError(f"stored {label} does not match the report") from exc
+        if math.isnan(expected) and math.isnan(number):
+            return
+        if number == expected:
+            return
+        raise BacktestError(f"stored {label} does not match the report")
+    if str(cast(Any, actual)) == str(cast(Any, expected)):
+        return
+    raise BacktestError(f"stored {label} does not match the report")
+
+
 def _exception_frame(indicators: pd.Series) -> pd.DataFrame:
+    values: list[float | int] = []
+    for value in indicators.tolist():
+        if _is_missing(value):
+            values.append(float("nan"))
+        else:
+            values.append(int(value))
     frame = pd.DataFrame(
-        {"exception": [int(value) for value in indicators.tolist()]},
+        {"exception": values},
         index=indicators.index,
     )
     frame.index.name = "timestamp"
@@ -822,7 +1030,7 @@ def _exception_frame(indicators: pd.Series) -> pd.DataFrame:
     return frame
 
 
-def _count_exception_frame(indicators: Sequence[int]) -> pd.DataFrame:
+def _count_exception_frame(indicators: Sequence[float | int]) -> pd.DataFrame:
     frame = pd.DataFrame(
         {"exception": [int(value) for value in indicators]},
         index=pd.Index(range(len(indicators)), name="position"),
@@ -852,6 +1060,7 @@ def _backtest_summary(
     cc_pvalue: float | None,
     warning: bool,
     warning_message: str | None,
+    kupiec_status: Literal["ok", "undefined", "insufficient_data"] = _STATUS_OK,
 ) -> pd.DataFrame:
     frame = pd.DataFrame(
         {
@@ -863,7 +1072,7 @@ def _backtest_summary(
             "statistic": [lr_pof, lr_ind, lr_cc],
             "p_value": [pof_pvalue, ind_pvalue, cc_pvalue],
             "df": [1, 1, 2],
-            "status": [_STATUS_OK, status, status if status != _STATUS_OK else _STATUS_OK],
+            "status": [kupiec_status, status, status if status != _STATUS_OK else _STATUS_OK],
             "reason": ["", reason or "", reason or ""],
             "n00": [n00, n00, n00],
             "n01": [n01, n01, n01],
@@ -906,7 +1115,7 @@ def _backtest_summary(
 def _finalise_backtest(
     *,
     indicators: pd.Series | None,
-    indicator_values: Sequence[int],
+    indicator_values: Sequence[float | int],
     confidence: float,
     as_of: object,
     timestamp: object,
@@ -916,33 +1125,56 @@ def _finalise_backtest(
     library_hashes: Mapping[str, str],
     measure: str,
     sequence_available: bool = True,
+    n_obs: int | None = None,
+    n_exceptions: int | None = None,
 ) -> BacktestReport:
     as_of_value(as_of)
-    n_obs = len(indicator_values)
+    missing = any(_is_missing(value) for value in indicator_values)
+    if n_obs is None:
+        n_obs = len(indicator_values)
     if n_obs < 1:
         raise BacktestError("backtest sample is empty")
-    n_exceptions = int(sum(indicator_values))
+    if n_exceptions is None:
+        n_exceptions = sum(1 for value in indicator_values if not _is_missing(value) and int(value))
     expected = n_obs * (1.0 - confidence)
-    observed_rate = n_exceptions / n_obs
-    lr_pof = kupiec_lr_pof(n_exceptions=n_exceptions, n_obs=n_obs, confidence=confidence)
-    pof_pvalue = _chi2_pvalue(lr_pof, df=1)
-    if sequence_available:
+    status: Literal["ok", "undefined", "insufficient_data"]
+    reason: str | None
+    lr_ind: float | None
+    ind_pvalue: float | None
+    if missing:
+        if on_missing == "raise":
+            raise MissingDataError("exception")
+        observed_rate = float("nan")
+        lr_pof = float("nan")
+        pof_pvalue = float("nan")
         n00, n01, n10, n11 = transition_counts(indicator_values)
-        status, reason, lr_ind, ind_pvalue = christoffersen_independence(
-            n00=n00, n01=n01, n10=n10, n11=n11, n_obs=n_obs
-        )
-    else:
-        n00 = n01 = n10 = n11 = 0
         status = _STATUS_INSUFFICIENT
-        reason = "Christoffersen requires the chronological exception sequence"
+        reason = "missing observations are preserved; statistics propagate NaN"
         lr_ind = None
         ind_pvalue = None
-    if status == _STATUS_OK and lr_ind is not None:
-        lr_cc = lr_pof + lr_ind
-        cc_pvalue = _chi2_pvalue(lr_cc, df=2)
-    else:
         lr_cc = None
         cc_pvalue = None
+    else:
+        observed_rate = n_exceptions / n_obs
+        lr_pof = kupiec_lr_pof(n_exceptions=n_exceptions, n_obs=n_obs, confidence=confidence)
+        pof_pvalue = _chi2_pvalue(lr_pof, df=1)
+        if sequence_available:
+            n00, n01, n10, n11 = transition_counts(indicator_values)
+            status, reason, lr_ind, ind_pvalue = christoffersen_independence(
+                n00=n00, n01=n01, n10=n10, n11=n11, n_obs=n_obs
+            )
+        else:
+            n00 = n01 = n10 = n11 = 0
+            status = _STATUS_INSUFFICIENT
+            reason = "Christoffersen requires the chronological exception sequence"
+            lr_ind = None
+            ind_pvalue = None
+        if status == _STATUS_OK and lr_ind is not None:
+            lr_cc = _clean_zero(lr_pof + lr_ind)
+            cc_pvalue = _chi2_pvalue(lr_cc, df=2)
+        else:
+            lr_cc = None
+            cc_pvalue = None
     warning_message = min_n_warning_message(n_obs=n_obs, expected_exceptions=expected)
     warning = warning_message is not None
     summary = _backtest_summary(
@@ -965,6 +1197,7 @@ def _finalise_backtest(
         cc_pvalue=cc_pvalue,
         warning=warning,
         warning_message=warning_message,
+        kupiec_status=_STATUS_INSUFFICIENT if missing else _STATUS_OK,
     )
     if indicators is not None:
         exceptions = _exception_frame(indicators)
@@ -1054,25 +1287,28 @@ def _indicators_from_inputs(
     returns: object,
     var: object,
     exceptions: object,
+    as_of: object,
     on_missing: Literal["raise", "propagate"],
 ) -> tuple[pd.Series, dict[str, str]]:
     if exceptions is not None and (returns is not None or var is not None):
         raise BacktestError("pass exceptions or returns and var, not both")
     if exceptions is not None:
-        series = canonical_exceptions(exceptions, on_missing=on_missing)
-        if on_missing == "propagate":
-            series = series.dropna()
+        series = canonical_exceptions(exceptions, on_missing=on_missing, as_of=as_of)
         if int(len(series)) < 1:
             raise BacktestError("backtest sample is empty")
         hashes = {"exceptions": hash_series(series, name="exception", unit=Unit.LABEL.value)}
         return series, hashes
     if returns is None or var is None:
         raise BacktestError("returns and var are required when exceptions is omitted")
-    if isinstance(returns, pd.Series) or isinstance(returns, pd.DataFrame):
-        cleaned_returns = canonical_returns(cast(Any, returns), on_missing=on_missing)
-    else:
-        raise BacktestError("returns must be a pandas Series or DataFrame")
-    cleaned_var = canonical_numeric_series(var, label="var", column="var", on_missing=on_missing)
+    raw_values, utc_index = parse_returns_structure(returns)
+    raw_values, utc_index = _slice_before_as_of(raw_values, utc_index, as_of=as_of)
+    for position, value in enumerate(raw_values):
+        if _is_bool(value):
+            raise BacktestError(f"returns[{position}] must not be boolean")
+    cleaned_returns = validate_return_values(raw_values, utc_index, on_missing=on_missing)
+    cleaned_var = canonical_numeric_series(
+        var, label="var", column="var", on_missing=on_missing, as_of=as_of
+    )
     indicators = exception_indicators(cleaned_returns, cleaned_var, on_missing=on_missing)
     hashes = {
         "returns": hash_returns(cleaned_returns),
@@ -1120,10 +1356,13 @@ def var_backtest(
     """
     policy = _require_on_missing(on_missing)
     parsed_confidence = parse_confidence(confidence)
+    as_of_value(as_of)
     indicators, hashes = _indicators_from_inputs(
-        returns=returns, var=var, exceptions=exceptions, on_missing=policy
+        returns=returns, var=var, exceptions=exceptions, as_of=as_of, on_missing=policy
     )
-    values = [int(value) for value in indicators.tolist()]
+    values = [
+        float(value) if not _is_missing(value) else float("nan") for value in indicators.tolist()
+    ]
     return _finalise_backtest(
         indicators=indicators,
         indicator_values=values,
@@ -1160,13 +1399,12 @@ def kupiec_pof(
     parsed_x = parse_count(n_exceptions, label="n_exceptions")
     if parsed_x > parsed_n:
         raise BacktestError("n_exceptions must satisfy 0 <= n_exceptions <= n_obs")
-    values = [1] * parsed_x + [0] * (parsed_n - parsed_x)
     hashes = {
         "exceptions": hash_mapping({"n_exceptions": parsed_x, "n_obs": parsed_n}),
     }
     return _finalise_backtest(
         indicators=None,
-        indicator_values=values,
+        indicator_values=(),
         confidence=parsed_confidence,
         as_of=as_of,
         timestamp=timestamp,
@@ -1176,6 +1414,8 @@ def kupiec_pof(
         library_hashes=hashes,
         measure="kupiec_pof",
         sequence_available=False,
+        n_obs=parsed_n,
+        n_exceptions=parsed_x,
     )
 
 
@@ -1219,23 +1459,25 @@ def _binomial_zone(
     yellow_cutoff: float,
     red_cutoff: float,
 ) -> tuple[Literal["green", "yellow", "red"], int, int, float]:
-    cdf = _binom_cdf(n_exceptions, n_obs, probability)
+    cdf = 0.0
+    observed_cdf = 1.0
     yellow_start = n_obs + 1
     red_start = n_obs + 1
     for count in range(n_obs + 1):
-        value = _binom_cdf(count, n_obs, probability)
-        if yellow_start == n_obs + 1 and value >= yellow_cutoff:
+        cdf = min(1.0, cdf + _binom_pmf(count, n_obs, probability))
+        if count == n_exceptions:
+            observed_cdf = cdf
+        if count >= 1 and yellow_start == n_obs + 1 and cdf >= yellow_cutoff:
             yellow_start = count
-        if red_start == n_obs + 1 and value >= red_cutoff:
+        if count >= 1 and red_start == n_obs + 1 and cdf >= red_cutoff:
             red_start = count
-            break
-    if cdf < yellow_cutoff:
+    if n_exceptions == 0 or observed_cdf < yellow_cutoff:
         zone: Literal["green", "yellow", "red"] = "green"
-    elif cdf < red_cutoff:
+    elif observed_cdf < red_cutoff:
         zone = "yellow"
     else:
         zone = "red"
-    return zone, yellow_start, red_start, cdf
+    return zone, yellow_start, red_start, observed_cdf
 
 
 def _basel_zone(n_exceptions: int) -> Literal["green", "yellow", "red"]:
