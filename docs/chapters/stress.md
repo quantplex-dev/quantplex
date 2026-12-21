@@ -8,7 +8,7 @@ import quantplex as qpx
 (stress-status)=
 ## Status
 
-`quantplex.risk.stress` measures ex-ante value-at-risk and expected shortfall by filtered historical simulation. Importing that subpackage requires the `risk` extra. `import quantplex` and `import quantplex.risk` stay dependency-free.
+`quantplex.risk.stress` measures ex-ante value-at-risk and expected shortfall by filtered historical simulation, and it backtests those VaR forecasts with Kupiec and Christoffersen tests. Importing that subpackage requires the `risk` extra. `import quantplex` and `import quantplex.risk` stay dependency-free.
 
 The functions report. They do not choose holdings or emit orders.
 
@@ -88,6 +88,51 @@ python examples/pitfalls/naive_sqrt_t_var.py
 0.127424
 ```
 
+(stress-backtest)=
+## VaR backtests
+
+`var_backtest` aligns decimal returns and positive-loss VaR forecasts by UTC timestamp label. An exception is \(I_t = 1(L_t > \mathrm{VaR}_t)\) with \(L = -\text{return}\). A boolean or 0/1 exception series can be supplied instead. Naive timestamps, duplicate labels, booleans where a number is required, `float32`, infinities, and NaN under `on_missing="raise"` are rejected.
+
+Kupiec's proportion-of-failures statistic is
+
+\[
+\mathrm{LR}_{\mathrm{pof}} = -2 \left[ x \log(p / \hat{p}) + (n - x) \log((1-p)/(1-\hat{p})) \right]
+\]
+
+with \(p = 1 - \text{confidence}\) and \(\hat{p} = x / n\). The identity \(0 \cdot \log 0 = 0\) keeps the zero-exception and all-exception cases finite. The p-value is the `chi2(df=1)` survival probability.
+
+Christoffersen independence uses the chronological transition counts \(n_{00}\), \(n_{01}\), \(n_{10}\), and \(n_{11}\). The same \(0 \cdot \log 0 = 0\) identity keeps a sample with no consecutive exceptions finite. Conditional coverage is \(\mathrm{LR}_{\mathrm{cc}} = \mathrm{LR}_{\mathrm{pof}} + \mathrm{LR}_{\mathrm{ind}}\), with a `chi2(df=2)` p-value. When \(n < 2\), the status is `insufficient_data`. When \(n_{00}+n_{01}=0\) or \(n_{10}+n_{11}=0\), including a sample with zero exceptions or with every observation an exception, the status is `undefined` and the reason is reported. Those cases do not return NaN with status `ok`.
+
+Every backtest reports `n_exceptions`, `expected_exceptions = n * (1 - confidence)`, `n_obs`, and `observed_rate`. `min_n_warning` is set when `expected_exceptions < 5` or `n_obs < 250`. Kupiec and Christoffersen have low power at those sample sizes. A 250-day window at 99% VaR expects 2.5 exceptions, so a non-rejection is weak evidence that the VaR forecast is calibrated.
+
+(stress-traffic-light)=
+## Traffic-light zones
+
+`basel_traffic_light` is scoped to `n_obs == 250` and `confidence == 0.99`. Green is 0–4 exceptions, yellow is 5–9, and red is 10 or more. Any other window length or confidence raises `TrafficLightError`.
+
+`binomial_traffic_light` derives zones for any `(n_obs, confidence)` from binomial cumulative probabilities. The default cut-offs follow the Basel construction: yellow at 0.95 and red at 0.9999, both caller-overridable. Called with `(250, 0.99)` it reproduces the Basel zones. The report also carries the exact upper-tail and two-sided binomial p-values.
+
+(stress-clustering-pitfall)=
+## Pitfall: exception clustering
+
+A synthetic 250-day 99% VaR sequence has four exceptions on four consecutive days. Kupiec LR_pof is 0.769138 with p-value 0.380484, so Kupiec does not reject at 5%. Four exceptions also sit in the Basel green zone. The same sequence has transition counts \(n_{00}=244\), \(n_{01}=1\), \(n_{10}=1\), \(n_{11}=3\). Christoffersen LR_ind is 23.487554 with independence p-value 0.000001, and LR_cc is 24.256692. Christoffersen rejects the clustered exceptions that Kupiec and the Basel green zone both miss. The sample still carries the minimum-N warning. The figures on this page come from `examples/pitfalls/var_exception_clustering.py`. The test suite runs that script.
+
+(stress-clustering-pitfall-reproduce)=
+### Reproduce
+
+```bash
+python examples/pitfalls/var_exception_clustering.py
+```
+
+```{doctest}
+>>> kupiec_p = 0.380484
+>>> independence_p = 0.000001
+>>> kupiec_p > 0.05
+True
+>>> independence_p < 0.05
+True
+```
+
 (stress-api)=
 ## API
 
@@ -97,6 +142,13 @@ python examples/pitfalls/naive_sqrt_t_var.py
    quantplex.risk.stress.value_at_risk
    quantplex.risk.stress.expected_shortfall
    quantplex.risk.stress.volatility_forecast
+   quantplex.risk.stress.var_backtest
+   quantplex.risk.stress.kupiec_pof
+   quantplex.risk.stress.christoffersen
+   quantplex.risk.stress.basel_traffic_light
+   quantplex.risk.stress.binomial_traffic_light
    quantplex.risk.stress.StressReport
    quantplex.risk.stress.VolatilityForecast
+   quantplex.risk.stress.BacktestReport
+   quantplex.risk.stress.TrafficLightReport
 ```

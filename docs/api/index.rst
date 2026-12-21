@@ -12,7 +12,7 @@ generated module page to ``api/_generated/`` when the docs are built.
 ``quantplex.risk`` is a namespace. Its framework subpackages are lazy. The
 generated module page lists them when the docs are built with the ``risk``
 extra installed. ``quantplex.risk.schema`` documents the table contracts.
-``quantplex.risk.stress`` documents ex-ante VaR and expected shortfall.
+``quantplex.risk.stress`` documents ex-ante VaR, expected shortfall, and VaR backtests.
 This release has no book-core calculation functions.
 
 .. autosummary::
@@ -56,5 +56,14 @@ Filtered historical simulation exported by ``quantplex.risk.stress``:
    quantplex.risk.stress.StressReport
    quantplex.risk.stress.VolatilityForecast
    quantplex.risk.stress.LOSS_SIGN_CONVENTION
+   quantplex.risk.stress.var_backtest
+   quantplex.risk.stress.kupiec_pof
+   quantplex.risk.stress.christoffersen
+   quantplex.risk.stress.basel_traffic_light
+   quantplex.risk.stress.binomial_traffic_light
+   quantplex.risk.stress.BacktestReport
+   quantplex.risk.stress.TrafficLightReport
+
+The clustering pitfall figures are 0.769138, 0.380484, 23.487554, 0.000001, and 24.256692.
 
 The version constant is :ref:`quantplex-version`.
