@@ -10,7 +10,7 @@ import quantplex as qpx
 
 quantplex 0.0.2 does not apply the book-core calculation rules on this page. There is no book-core function to apply them to. They are written down so the first working release has one place to point at, and so other pages can link here instead of repeating them.
 
-`import quantplex.risk` loads a namespace and does not import NumPy. Framework subpackages load on access. `quantplex.risk.schema` defines table contracts, identifier labels, run records, and a factor-model bundle. `quantplex.risk.adapters` defines positions and factor-model protocols. `quantplex.risk.policy` loads declarative YAML limits. Exposure, tracking, and stress calculations are not in this release.
+`import quantplex.risk` loads a namespace and does not import NumPy. Framework subpackages load on access. `quantplex.risk.schema` defines table contracts, identifier labels, run records, and a factor-model bundle. `quantplex.risk.adapters` defines positions and factor-model protocols. `quantplex.risk.policy` loads declarative YAML limits. `quantplex.risk.exposure` reports gross, net, and beta exposure and ETF look-through. Tracking and stress calculations are not in this release.
 
 (conventions-layers)=
 ## Two layers
@@ -63,6 +63,8 @@ A `FactorModelBundle` holds exposures, factor returns, factor covariance, and sp
 `quantplex.risk.adapters` defines the positions and factor-model protocols used by Phase 1 measurement, plus a vendor-neutral flat-file adapter.
 
 `quantplex.risk.policy` loads a declarative YAML policy. The packaged `policy.schema.json` document is the source of truth. Numeric limits are plain numbers with an explicit `unit` of `decimal`, `percent`, `bps`, `currency`, or `days`. The loader rejects YAML 1.1 footguns, including `1e-2`, `5%`, `NO`, and `1:30`, and reports the line number. A canonical checksum of the policy mapping can be stored on a `RunRecord`. Policy-free run records leave that checksum unset.
+
+`quantplex.risk.exposure` reports long, short, gross, and net exposure in a caller-chosen base currency, with explicit FX translation. Beta exposure is reporting only. ETF look-through combines direct holdings and constituents without double counting, flags leveraged and inverse ETFs, and reconciles to NAV. `on_missing="raise"` is the default; `residual` reports gaps as residual rows.
 
 A `TableSpec` declares, for every column, the name, dtype, nullability, and an explicit unit. Units include a currency amount, a decimal return, a percent return, shares, a weight as a decimal fraction, a factor exposure, a decimal variance or volatility, and a percent variance or volatility. Validation also checks index uniqueness and timezone. Errors name the column or the constraint.
 

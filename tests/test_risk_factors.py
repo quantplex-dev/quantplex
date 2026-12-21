@@ -6,6 +6,8 @@ from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
+pytest.importorskip("pandas")
+
 from quantplex.risk._optional import risk_extra_installed
 from schema_fixtures import (
     ANNUALISATION,

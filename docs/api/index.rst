@@ -14,7 +14,8 @@ generated module page lists them when the docs are built with the ``risk``
 extra installed. ``quantplex.risk.schema`` documents the table contracts, including the
 factor-model bundle. ``quantplex.risk.adapters`` documents the Phase 1
 adapter protocols and the flat-file adapter. ``quantplex.risk.policy``
-documents declarative YAML limits.
+documents declarative YAML limits. ``quantplex.risk.exposure`` documents
+gross, net, and beta exposure and ETF look-through.
 This release has no book-core calculation functions.
 
 .. autosummary::
@@ -57,5 +58,11 @@ Schema contracts exported by ``quantplex.risk.schema``:
    quantplex.risk.policy.load_policy_yaml
    quantplex.risk.policy.diff_policies
    quantplex.risk.schema.policy_checksum
+   quantplex.risk.exposure.gross_net_exposure
+   quantplex.risk.exposure.beta_exposure
+   quantplex.risk.exposure.look_through
+   quantplex.risk.exposure.GrossNetReport
+   quantplex.risk.exposure.BetaReport
+   quantplex.risk.exposure.LookThroughReport
 
 The version constant is :ref:`quantplex-version`.

@@ -14,6 +14,7 @@ The same notes are in the repository file `CHANGELOG.md`.
 - `quantplex.risk.schema` defines frozen contracts for positions and ETF constituents, `TableSpec` column units, identifier labels, and `RunRecord` provenance. Importing the subpackage still requires the `risk` extra. Run records are immutable, table hashes are canonical across pandas versions, and identifier labels are stored in canonical form.
 - `quantplex.risk.schema.FactorModelBundle` holds exposures, factor returns, factor covariance, and specific risk, with explicit return units and covariance annualisation. `quantplex.risk.adapters` freezes positions and factor-model protocols and a vendor-neutral flat-file adapter.
 - `quantplex.risk.policy` loads declarative YAML limits against the packaged `policy.schema.json` document. The loader rejects YAML 1.1 footguns with line-level errors, records a canonical policy checksum on `RunRecord`, and diffs policy versions.
+- `quantplex.risk.exposure` reports gross, net, and beta exposure and looks through ETF holdings to security level. FX translation is explicit, `on_missing` defaults to `raise`, residual rows stay visible under `residual`, leveraged ETFs need an explicit factor, and every output table carries a `RunRecord`.
 
 (changelog-0-0-2)=
 ## 0.0.2 - 2026-12-09
