@@ -15,6 +15,7 @@ import pandas as pd
 
 from quantplex.risk.derivatives._common import (
     CONVENTIONS,
+    EXPIRY_RESERVED_INPUT_HASH_KEYS,
     align_market_table,
     attach_output_record,
     canonical_identifier,
@@ -22,6 +23,9 @@ from quantplex.risk.derivatives._common import (
     parse_option_type,
     parse_theta_period,
     parse_vega_scale,
+    protect_caller_input_hashes,
+    require_as_of_on_or_after_valuation,
+    require_derivatives_on_missing,
     require_european,
     require_finite_number,
     require_numeric_cell,
@@ -39,7 +43,7 @@ from quantplex.risk.derivatives.errors import DerivativesError
 from quantplex.risk.derivatives.greeks import analytic_greeks
 from quantplex.risk.schema.errors import IdentifierError, SchemaError
 from quantplex.risk.schema.provenance import hash_table
-from quantplex.risk.schema.tables import ColumnSpec, TableSpec, Unit, check_on_missing, copy_frame
+from quantplex.risk.schema.tables import ColumnSpec, TableSpec, Unit, copy_frame
 
 OPTION_BOOK_SPEC = TableSpec(
     name="option_book",
@@ -193,8 +197,16 @@ def expiry_ladder(
     ``group_by``, ``pin_band``, ``near_expiry_year_fraction``, ``vega_scale``,
     and ``theta_period`` are required. ``day_count_bucket`` also requires
     strictly increasing ``bucket_edges``.
+
+    ``contract_count`` is the signed net quantity. ``pin_contract_count`` is
+    the unsigned gross quantity ``abs(quantity)`` of contracts inside the pin
+    band. ``gamma_concentration`` is the gross ``abs(gamma)`` share of
+    near-expiry contracts, in ``[0, 1]`` when total gross gamma is positive.
     """
-    policy = check_on_missing(on_missing)
+    policy = require_derivatives_on_missing(on_missing)
+    require_as_of_on_or_after_valuation(as_of=as_of, valuation_date=valuation_date)
+    if contracts.empty:
+        raise DerivativesError("contracts must be non-empty")
     grouping = parse_group_by(group_by)
     band = require_positive_number(pin_band, label="pin_band")
     near = require_finite_number(near_expiry_year_fraction, label="near_expiry_year_fraction")
@@ -257,7 +269,10 @@ def expiry_ladder(
     for bucket in order:
         totals = rows_by_bucket[bucket]
         gamma = totals["gamma"]
-        concentration = 0.0 if gamma == 0.0 else totals["near_expiry_gamma"] / gamma
+        gross_gamma = totals["gross_gamma"]
+        concentration = (
+            0.0 if gross_gamma == 0.0 else totals["near_expiry_gross_gamma"] / gross_gamma
+        )
         min_distance = totals["min_pin_distance"]
         output_rows.append(
             {
@@ -306,8 +321,12 @@ def expiry_ladder(
             "vega_unit": vega_unit(vega_choice),
             "theta_unit": theta_unit(theta_choice),
             "notional": "quantity * contract_multiplier * spot",
+            "contract_count": "signed net quantity",
+            "pin_contract_count": "unsigned gross abs(quantity) inside the pin band",
             "pin_distance": "abs(spot - strike)",
-            "gamma_concentration": "near_expiry_gamma / gamma, or 0 when gamma is 0",
+            "gamma_concentration": (
+                "near-expiry gross abs(gamma) / total gross abs(gamma), or 0 when gross gamma is 0"
+            ),
         },
     )
     hashes["parameters"] = hash_mapping({key: recorded[key] for key in sorted(recorded)})
@@ -338,7 +357,10 @@ def pin_risk_diagnostics(
     ``abs(spot - strike)``. A contract is in the pin band when that distance
     is less than or equal to ``pin_band``.
     """
-    policy = check_on_missing(on_missing)
+    policy = require_derivatives_on_missing(on_missing)
+    require_as_of_on_or_after_valuation(as_of=as_of, valuation_date=valuation_date)
+    if contracts.empty:
+        raise DerivativesError("contracts must be non-empty")
     band = require_positive_number(pin_band, label="pin_band")
     near = require_finite_number(near_expiry_year_fraction, label="near_expiry_year_fraction")
     if near < 0.0:
@@ -434,7 +456,10 @@ def gamma_profile(
     times the evaluated spot. Local convexity is the central second
     difference of book value over ``local_spot_step``.
     """
-    policy = check_on_missing(on_missing)
+    policy = require_derivatives_on_missing(on_missing)
+    require_as_of_on_or_after_valuation(as_of=as_of, valuation_date=valuation_date)
+    if contracts.empty:
+        raise DerivativesError("contracts must be non-empty")
     mode = parse_spot_level_mode(spot_level_mode)
     step = require_positive_number(local_spot_step, label="local_spot_step")
     levels = _require_spot_levels(spot_levels)
@@ -542,7 +567,7 @@ def gamma_profile(
                 * scale
             )
         local_convexity = (value_up - 2.0 * value + value_down) / (step * step)
-        label = f"spot_level={level:.16g}"
+        label = f"spot_level={level!r}"
         labels.append(label)
         rows.append(
             {
@@ -614,8 +639,8 @@ def _prepare_book(
     identifiers = [str(label) for label in frozen.index]
     spots = frozen["spot"]
     vols = frozen["volatility"]
-    hashes = dict(input_hashes or {})
-    hashes.setdefault("contracts", hash_table(frozen))
+    hashes = protect_caller_input_hashes(input_hashes, reserved=EXPIRY_RESERVED_INPUT_HASH_KEYS)
+    hashes["contracts"] = hash_table(frozen)
     if market is not None:
         aligned = align_market_table(market, identifiers, on_missing=on_missing)
         spots = aligned["spot"]
@@ -726,12 +751,14 @@ def _empty_bucket() -> dict[str, float]:
         "n_rows": 0.0,
         "delta": 0.0,
         "gamma": 0.0,
+        "gross_gamma": 0.0,
         "vega": 0.0,
         "theta": 0.0,
         "pin_contract_count": 0.0,
         "pin_gamma": 0.0,
         "min_pin_distance": math.inf,
         "near_expiry_gamma": 0.0,
+        "near_expiry_gross_gamma": 0.0,
     }
 
 
@@ -741,6 +768,7 @@ def _accumulate(totals: dict[str, float], measured: Mapping[str, Any]) -> None:
     totals["n_rows"] += 1.0
     totals["delta"] += float(measured["delta"])
     totals["gamma"] += float(measured["gamma"])
+    totals["gross_gamma"] += abs(float(measured["gamma"]))
     totals["vega"] += float(measured["vega"])
     totals["theta"] += float(measured["theta"])
     if measured["in_pin_band"]:
@@ -749,6 +777,7 @@ def _accumulate(totals: dict[str, float], measured: Mapping[str, Any]) -> None:
     totals["min_pin_distance"] = min(totals["min_pin_distance"], float(measured["pin_distance"]))
     if measured["near_expiry"]:
         totals["near_expiry_gamma"] += float(measured["gamma"])
+        totals["near_expiry_gross_gamma"] += abs(float(measured["gamma"]))
 
 
 def _bucket_label(left: float, right: float) -> str:

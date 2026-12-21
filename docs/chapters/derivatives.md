@@ -175,7 +175,7 @@ The calibration module is the measurement use of `scipy.optimize` named by the r
 
 The book table requires `quantity` in addition to the option-contract columns. Rows align by identifier. `group_by` is required: `expiry_date` groups by the contract expiry, and `day_count_bucket` groups by `dates.year_fraction` against required strictly increasing `bucket_edges`.
 
-Each ladder row reports notional `quantity * contract_multiplier * spot`, signed contract count, row count, delta, gamma, vega, and theta. `vega_scale` and `theta_period` are required. Pin-risk proximity uses `pin_distance = abs(spot - strike)` against a required `pin_band`. Gamma concentration near expiry uses a required `near_expiry_year_fraction`.
+Each ladder row reports notional `quantity * contract_multiplier * spot`, row count, delta, gamma, vega, and theta. `contract_count` is the signed net quantity. `pin_contract_count` is the unsigned gross quantity `abs(quantity)` of contracts inside the pin band. `vega_scale` and `theta_period` are required. Pin-risk proximity uses `pin_distance = abs(spot - strike)` against a required `pin_band`. Gamma concentration near expiry uses a required `near_expiry_year_fraction`. `gamma_concentration` is the near-expiry gross `abs(gamma)` share of total gross `abs(gamma)`, in `[0, 1]` when total gross gamma is positive, and `0` when total gross gamma is `0`.
 
 `gamma_profile` evaluates signed share gamma, dollar gamma (`share_gamma * evaluated spot`), and local convexity on an explicit `spot_levels` grid. `spot_level_mode` is `absolute` or `relative_to_contract`. Local convexity is the central second difference of book value over a required `local_spot_step`. Every output table carries a `RunRecord` with those conventions and the input hashes.
 
@@ -193,7 +193,7 @@ These functions report. They do not return hedge ratios, target hedges, or order
 * `interpolation`: `linear_zero` or `log_linear_df`;
 * `day_count` and `calendar`, reused from `quantplex.risk.schema.dates.year_fraction`.
 
-Unsorted or duplicate pillars, booleans, NaN, infinities, negative maturities, and unknown conventions raise typed errors. The curve returns a zero rate and a discount factor, and it prices cashflow schedules, zero-coupon bonds, coupon bonds, and European options. An option uses the continuously compounded rate equivalent to the curve zero at the option tenor.
+Unsorted or duplicate pillars, booleans, NaN, infinities, negative maturities, unknown conventions, and pillar zeros that do not produce a finite positive discount factor raise typed errors. Beyond the first or last pillar the curve uses flat-zero extrapolation. The curve returns a zero rate and a discount factor, and it prices cashflow schedules, zero-coupon bonds, coupon bonds, and European options. An option uses the continuously compounded rate equivalent to the curve zero at the option tenor.
 
 DV01 is the P&L of a +1bp move:
 
@@ -201,7 +201,7 @@ DV01 is the P&L of a +1bp move:
 \mathrm{DV01} = \frac{\mathrm{PV}(\mathrm{curve} + \mathrm{bump\_bp}) - \mathrm{PV}(\mathrm{curve})}{\mathrm{bump\_bp}}.
 \]
 
-`bump_bp` is required and strictly positive. A long bond therefore reports a negative DV01 when rates rise. Key-rate DV01 uses triangular hat weights on required `key_tenors`. The hat weights sum to 1 at every tenor, so the sum of key-rate DV01s reconciles with parallel DV01 up to the finite-bump convexity residual. `bump_and_reprice_dv01` and `bump_and_reprice_key_rate_dv01` recompute the same figures by direct bump-and-reprice.
+`bump_bp` is required and strictly positive. A long bond therefore reports a negative DV01 when rates rise. Key-rate DV01 uses triangular hat weights on required `key_tenors`. Missing key tenors are inserted on the curve at the interpolated base zero before each key-rate bump, so a cashflow at a key tenor that is not a curve pillar still receives a non-zero key-rate DV01. The hat weights sum to 1 at every tenor, so the sum of key-rate DV01s reconciles with parallel DV01 up to second-order convexity, about `1e-6` at a 1bp bump. `bump_and_reprice_dv01` and `bump_and_reprice_key_rate_dv01` recompute the same figures by direct bump-and-reprice.
 
 FX quotes use ISO-4217 alphabetic codes, a declared `base_currency`, and quote direction `base_per_foreign`: units of base currency per one unit of foreign currency. FX delta is base-currency P&L for a required `move_pct`. `move_pct=1.0` means a +1% foreign-currency appreciation. A foreign position without a supplied rate raises `FxRateError`. A supplied same-currency rate must be `1.0`. `bump_and_reprice_fx_delta` recomputes the same P&L.
 
@@ -229,8 +229,10 @@ These functions report. They do not construct hedges or emit orders.
    quantplex.risk.derivatives.pin_risk_diagnostics
    quantplex.risk.derivatives.gamma_profile
    quantplex.risk.derivatives.YieldCurve
+   quantplex.risk.derivatives.present_value_cashflows
    quantplex.risk.derivatives.parallel_dv01
    quantplex.risk.derivatives.key_rate_dv01
+   quantplex.risk.derivatives.option_rate_dv01
    quantplex.risk.derivatives.fx_delta
    quantplex.risk.derivatives.bump_and_reprice_dv01
    quantplex.risk.derivatives.bump_and_reprice_key_rate_dv01

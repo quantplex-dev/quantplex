@@ -21,10 +21,13 @@ import pandas as pd
 
 from quantplex.risk.derivatives._common import (
     CONVENTIONS,
+    RATES_FX_RESERVED_INPUT_HASH_KEYS,
     attach_output_record,
     canonical_identifier,
     hash_mapping,
     parse_option_type,
+    protect_caller_input_hashes,
+    require_derivatives_on_missing,
     require_european,
     require_finite_number,
     require_numeric_cell,
@@ -35,6 +38,7 @@ from quantplex.risk.derivatives._common import (
 from quantplex.risk.derivatives.bsm import model_price
 from quantplex.risk.derivatives.errors import (
     CurrencyError,
+    DerivativesError,
     FxRateError,
     RatesFxError,
     YieldCurveError,
@@ -48,7 +52,6 @@ from quantplex.risk.schema.tables import (
     Unit,
     canonical_as_of,
     check_currency_code,
-    check_on_missing,
     copy_frame,
     normalize_as_of,
 )
@@ -515,6 +518,15 @@ class YieldCurve:
         object.__setattr__(self, "compounding", compounding)
         object.__setattr__(self, "interpolation", interpolation)
         object.__setattr__(self, "pillar_dates", pillar_dates)
+        for tenor, zero in zip(tenors, zeros, strict=True):
+            try:
+                discount = discount_factor_from_zero(zero, tenor, compounding=compounding)
+            except OverflowError as exc:
+                raise YieldCurveError(
+                    "pillar discount factor overflowed under the compounding convention"
+                ) from exc
+            if not math.isfinite(discount) or discount <= 0.0:
+                raise YieldCurveError("pillar discount factor must be finite and positive")
 
     @classmethod
     def from_pillar_dates(
@@ -555,6 +567,10 @@ class YieldCurve:
         if maturity < 0.0:
             raise YieldCurveError("tenor must be non-negative")
         if maturity == 0.0:
+            if self.interpolation == "log_linear_df" and self.compounding == "simple":
+                first_tenor = self.tenors[0]
+                first_zero = self.zero_rates[0]
+                return math.log(1.0 + first_zero * first_tenor) / first_tenor
             return self.zero_rates[0]
         if self.interpolation == "linear_zero":
             return _linear_zero(maturity, self.tenors, self.zero_rates)
@@ -704,6 +720,27 @@ class YieldCurve:
         }
 
 
+def augment_curve_with_key_tenors(curve: YieldCurve, key_tenors: Sequence[float]) -> YieldCurve:
+    """Return ``curve`` with any missing key tenors inserted at interpolated zeros."""
+    keys = _require_key_tenors(key_tenors)
+    mapping = {tenor: zero for tenor, zero in zip(curve.tenors, curve.zero_rates, strict=True)}
+    for key in keys:
+        if key not in mapping:
+            mapping[key] = curve.zero_rate(key)
+    tenors = tuple(sorted(mapping))
+    zeros = tuple(mapping[tenor] for tenor in tenors)
+    return YieldCurve(
+        as_of=curve.as_of,
+        tenors=tenors,
+        zero_rates=zeros,
+        compounding=curve.compounding,
+        interpolation=curve.interpolation,
+        day_count=curve.day_count,
+        calendar=curve.calendar,
+        pillar_dates=None,
+    )
+
+
 def hat_weights(tenor: object, key_tenors: Sequence[object]) -> tuple[float, ...]:
     """Return triangular hat weights of ``tenor`` on ``key_tenors``."""
     keys = _require_key_tenors(key_tenors)
@@ -740,7 +777,7 @@ def present_value_cashflows(
     on_missing: str = "raise",
 ) -> pd.DataFrame:
     """Return discounted cashflows aligned by identifier."""
-    policy = check_on_missing(on_missing)
+    policy = require_derivatives_on_missing(on_missing)
     currency = validate_iso_currency(curve_currency, label="curve_currency")
     frozen = _canonical_cashflows(cashflows, curve=curve, currency=currency, on_missing=policy)
     rows: list[dict[str, object]] = []
@@ -760,9 +797,11 @@ def present_value_cashflows(
                 "currency": currency,
             }
         )
-    hashes = dict(input_hashes or {})
-    hashes.setdefault("cashflows", hash_table(frozen.drop(columns=["resolved_tenor"])))
-    hashes["curve"] = hash_mapping(curve.record_mapping())
+    hashes = _rates_input_hashes(
+        input_hashes,
+        cashflows_hash=hash_table(frozen.drop(columns=["resolved_tenor"])),
+        curve=curve,
+    )
     recorded = require_parameters(
         parameters,
         extra={
@@ -794,7 +833,7 @@ def parallel_dv01(
     ``bump_bp`` is required and strictly positive. DV01 is
     ``(PV(curve + bump) - PV(curve)) / bump_bp``.
     """
-    policy = check_on_missing(on_missing)
+    policy = require_derivatives_on_missing(on_missing)
     bump = require_positive_number(bump_bp, label="bump_bp")
     currency = validate_iso_currency(curve_currency, label="curve_currency")
     frozen = _canonical_cashflows(cashflows, curve=curve, currency=currency, on_missing=policy)
@@ -820,9 +859,11 @@ def parallel_dv01(
             "day_count": curve.day_count,
         }
     ]
-    hashes = dict(input_hashes or {})
-    hashes.setdefault("cashflows", hash_table(frozen.drop(columns=["resolved_tenor"])))
-    hashes["curve"] = hash_mapping(curve.record_mapping())
+    hashes = _rates_input_hashes(
+        input_hashes,
+        cashflows_hash=hash_table(frozen.drop(columns=["resolved_tenor"])),
+        curve=curve,
+    )
     recorded = require_parameters(
         parameters,
         extra={
@@ -857,11 +898,12 @@ def key_rate_dv01(
     Each key tenor is bumped with hat weights on the curve pillars. The
     reported figure is P&L for a +1bp key-rate move.
     """
-    policy = check_on_missing(on_missing)
+    policy = require_derivatives_on_missing(on_missing)
     bump = require_positive_number(bump_bp, label="bump_bp")
     keys = _require_key_tenors(key_tenors)
     currency = validate_iso_currency(curve_currency, label="curve_currency")
     frozen = _canonical_cashflows(cashflows, curve=curve, currency=currency, on_missing=policy)
+    working = augment_curve_with_key_tenors(curve, keys)
     tenors = [
         _as_float(frozen.at[identifier, "resolved_tenor"], label="tenor")
         for identifier in frozen.index
@@ -869,16 +911,16 @@ def key_rate_dv01(
     amounts = [
         _as_float(frozen.at[identifier, "amount"], label="amount") for identifier in frozen.index
     ]
-    base = curve.present_value_cashflows(tenors, amounts)
+    base = working.present_value_cashflows(tenors, amounts)
     rows: list[dict[str, object]] = []
     labels: list[str] = []
     shift = bump * 1e-4
     for key in keys:
         key_index = keys.index(key)
-        pillar_weights = [hat_weights(pillar, keys)[key_index] for pillar in curve.tenors]
-        bumped_curve = curve.bumped(bump=shift, weights=pillar_weights)
+        pillar_weights = [hat_weights(pillar, keys)[key_index] for pillar in working.tenors]
+        bumped_curve = working.bumped(bump=shift, weights=pillar_weights)
         bumped = bumped_curve.present_value_cashflows(tenors, amounts)
-        label = f"key_tenor={key:.16g}"
+        label = f"key_tenor={key!r}"
         labels.append(label)
         rows.append(
             {
@@ -891,9 +933,11 @@ def key_rate_dv01(
                 "hat_weights": "triangular",
             }
         )
-    hashes = dict(input_hashes or {})
-    hashes.setdefault("cashflows", hash_table(frozen.drop(columns=["resolved_tenor"])))
-    hashes["curve"] = hash_mapping(curve.record_mapping())
+    hashes = _rates_input_hashes(
+        input_hashes,
+        cashflows_hash=hash_table(frozen.drop(columns=["resolved_tenor"])),
+        curve=curve,
+    )
     hashes["key_tenors"] = hash_table(pd.DataFrame({"key_tenors": list(keys)}))
     recorded = require_parameters(
         parameters,
@@ -904,6 +948,7 @@ def key_rate_dv01(
             "bump_bp": bump,
             "key_tenors": list(keys),
             "hat_weights": "triangular",
+            "key_tenor_augmentation": "insert missing key tenors at interpolated base zeros",
             "dv01_sign_convention": DV01_SIGN,
             "dv01_definition": "(PV(curve + bump_bp) - PV(curve)) / bump_bp",
             "dv01_unit": "dv01_pnl_per_plus_1bp",
@@ -933,40 +978,44 @@ def option_rate_dv01(
     on_missing: str = "raise",
 ) -> pd.DataFrame:
     """Return European option DV01 from a parallel curve bump."""
-    policy = check_on_missing(on_missing)
+    policy = require_derivatives_on_missing(on_missing)
     bump = require_positive_number(bump_bp, label="bump_bp")
+    kind = parse_option_type(option_type)
+    style = require_european(exercise_style)
     option_kwargs = {
-        "option_type": option_type,
-        "exercise_style": exercise_style,
-        "spot": spot,
-        "strike": strike,
-        "volatility": volatility,
-        "dividend_yield": dividend_yield,
-        "borrow_cost": borrow_cost,
-        "contract_multiplier": contract_multiplier,
-        "time_to_expiry": time_to_expiry,
+        "option_type": kind,
+        "exercise_style": style,
+        "spot": require_positive_number(spot, label="spot"),
+        "strike": require_positive_number(strike, label="strike"),
+        "volatility": require_positive_number(volatility, label="volatility"),
+        "dividend_yield": require_finite_number(dividend_yield, label="dividend_yield"),
+        "borrow_cost": require_finite_number(borrow_cost, label="borrow_cost"),
+        "contract_multiplier": require_positive_number(
+            contract_multiplier, label="contract_multiplier"
+        ),
+        "time_to_expiry": require_positive_number(time_to_expiry, label="time_to_expiry"),
     }
     base = curve.european_option_rate_value(
-        option_type=option_type,
-        exercise_style=exercise_style,
-        spot=spot,
-        strike=strike,
-        volatility=volatility,
-        dividend_yield=dividend_yield,
-        borrow_cost=borrow_cost,
-        contract_multiplier=contract_multiplier,
-        time_to_expiry=time_to_expiry,
+        option_type=kind,
+        exercise_style=style,
+        spot=float(option_kwargs["spot"]),
+        strike=float(option_kwargs["strike"]),
+        volatility=float(option_kwargs["volatility"]),
+        dividend_yield=float(option_kwargs["dividend_yield"]),
+        borrow_cost=float(option_kwargs["borrow_cost"]),
+        contract_multiplier=float(option_kwargs["contract_multiplier"]),
+        time_to_expiry=float(option_kwargs["time_to_expiry"]),
     )
     bumped = curve.bumped(bump=bump * 1e-4).european_option_rate_value(
-        option_type=option_type,
-        exercise_style=exercise_style,
-        spot=spot,
-        strike=strike,
-        volatility=volatility,
-        dividend_yield=dividend_yield,
-        borrow_cost=borrow_cost,
-        contract_multiplier=contract_multiplier,
-        time_to_expiry=time_to_expiry,
+        option_type=kind,
+        exercise_style=style,
+        spot=float(option_kwargs["spot"]),
+        strike=float(option_kwargs["strike"]),
+        volatility=float(option_kwargs["volatility"]),
+        dividend_yield=float(option_kwargs["dividend_yield"]),
+        borrow_cost=float(option_kwargs["borrow_cost"]),
+        contract_multiplier=float(option_kwargs["contract_multiplier"]),
+        time_to_expiry=float(option_kwargs["time_to_expiry"]),
     )
     rows: list[dict[str, object]] = [
         {
@@ -980,7 +1029,7 @@ def option_rate_dv01(
             "day_count": curve.day_count,
         }
     ]
-    hashes = dict(input_hashes or {})
+    hashes = protect_caller_input_hashes(input_hashes, reserved=RATES_FX_RESERVED_INPUT_HASH_KEYS)
     hashes["curve"] = hash_mapping(curve.record_mapping())
     hashes["option"] = hash_mapping(option_kwargs)
     recorded = require_parameters(
@@ -1006,7 +1055,7 @@ def bump_and_reprice_dv01(
     on_missing: str = "raise",
 ) -> float:
     """Return parallel DV01 by direct bump-and-reprice."""
-    policy = check_on_missing(on_missing)
+    policy = require_derivatives_on_missing(on_missing)
     bump = require_positive_number(bump_bp, label="bump_bp")
     currency = validate_iso_currency(curve_currency, label="curve_currency")
     frozen = _canonical_cashflows(cashflows, curve=curve, currency=currency, on_missing=policy)
@@ -1033,7 +1082,7 @@ def bump_and_reprice_key_rate_dv01(
     on_missing: str = "raise",
 ) -> float:
     """Return one key-rate DV01 by direct bump-and-reprice."""
-    policy = check_on_missing(on_missing)
+    policy = require_derivatives_on_missing(on_missing)
     bump = require_positive_number(bump_bp, label="bump_bp")
     keys = _require_key_tenors(key_tenors)
     target = require_positive_number(key_tenor, label="key_tenor")
@@ -1041,6 +1090,7 @@ def bump_and_reprice_key_rate_dv01(
         raise RatesFxError("key_tenor must be one of key_tenors")
     currency = validate_iso_currency(curve_currency, label="curve_currency")
     frozen = _canonical_cashflows(cashflows, curve=curve, currency=currency, on_missing=policy)
+    working = augment_curve_with_key_tenors(curve, keys)
     tenors = [
         _as_float(frozen.at[identifier, "resolved_tenor"], label="tenor")
         for identifier in frozen.index
@@ -1048,10 +1098,10 @@ def bump_and_reprice_key_rate_dv01(
     amounts = [
         _as_float(frozen.at[identifier, "amount"], label="amount") for identifier in frozen.index
     ]
-    base = curve.present_value_cashflows(tenors, amounts)
+    base = working.present_value_cashflows(tenors, amounts)
     key_index = keys.index(target)
-    pillar_weights = [hat_weights(pillar, keys)[key_index] for pillar in curve.tenors]
-    bumped = curve.bumped(bump=bump * 1e-4, weights=pillar_weights).present_value_cashflows(
+    pillar_weights = [hat_weights(pillar, keys)[key_index] for pillar in working.tenors]
+    bumped = working.bumped(bump=bump * 1e-4, weights=pillar_weights).present_value_cashflows(
         tenors, amounts
     )
     return (bumped - base) / bump
@@ -1076,7 +1126,7 @@ def fx_delta(
     percent points: ``1.0`` means a +1% foreign-currency appreciation.
     A foreign position without a supplied rate raises ``FxRateError``.
     """
-    policy = check_on_missing(on_missing)
+    policy = require_derivatives_on_missing(on_missing)
     base = validate_iso_currency(base_currency, label="base_currency")
     direction = _parse_quote_direction(quote_direction)
     move = require_finite_number(move_pct, label="move_pct")
@@ -1108,8 +1158,8 @@ def fx_delta(
                 "sign_convention": FX_DELTA_SIGN,
             }
         )
-    hashes = dict(input_hashes or {})
-    hashes.setdefault("positions", hash_table(frozen))
+    hashes = protect_caller_input_hashes(input_hashes, reserved=RATES_FX_RESERVED_INPUT_HASH_KEYS)
+    hashes["positions"] = hash_table(frozen)
     if fx_rates is not None:
         hashes["fx_rates"] = hash_table(_canonical_fx_rates(fx_rates))
     recorded = require_parameters(
@@ -1138,7 +1188,7 @@ def bump_and_reprice_fx_delta(
     on_missing: str = "raise",
 ) -> dict[str, float]:
     """Return FX delta by identifier from direct bump-and-reprice."""
-    policy = check_on_missing(on_missing)
+    policy = require_derivatives_on_missing(on_missing)
     base = validate_iso_currency(base_currency, label="base_currency")
     direction = _parse_quote_direction(quote_direction)
     move = require_finite_number(move_pct, label="move_pct")
@@ -1162,6 +1212,18 @@ def bump_and_reprice_fx_delta(
 
 def _as_float(value: object, *, label: str) -> float:
     return require_finite_number(value, label=label)
+
+
+def _rates_input_hashes(
+    caller: Mapping[str, str] | None,
+    *,
+    cashflows_hash: str,
+    curve: YieldCurve,
+) -> dict[str, str]:
+    hashes = protect_caller_input_hashes(caller, reserved=RATES_FX_RESERVED_INPUT_HASH_KEYS)
+    hashes["cashflows"] = cashflows_hash
+    hashes["curve"] = hash_mapping(curve.record_mapping())
+    return hashes
 
 
 def _parse_quote_direction(value: object) -> Literal["base_per_foreign"]:
@@ -1276,6 +1338,8 @@ def _canonical_cashflows(
     currency: str,
     on_missing: Literal["raise", "propagate"],
 ) -> pd.DataFrame:
+    if cashflows.empty:
+        raise DerivativesError("cashflows must be non-empty")
     copied = copy_frame(cashflows)
     if copied.index.name != "identifier":
         raise SchemaError("cashflows index name must be 'identifier'")
@@ -1327,6 +1391,8 @@ def _canonical_fx_positions(
     *,
     on_missing: Literal["raise", "propagate"],
 ) -> pd.DataFrame:
+    if positions.empty:
+        raise DerivativesError("positions must be non-empty")
     copied = copy_frame(positions)
     if copied.index.name != "identifier":
         raise SchemaError("positions index name must be 'identifier'")

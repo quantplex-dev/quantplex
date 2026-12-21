@@ -126,7 +126,7 @@ def test_gamma_profile_matches_analytic_and_local_convexity() -> None:
         parameters=PARAMETERS,
         as_of=AS_OF,
     )
-    row = profile.loc["spot_level=100"]
+    row = profile.loc[f"spot_level={100.0!r}"]
     book = option_book_frame()
     share = 0.0
     dollar = 0.0
@@ -298,6 +298,118 @@ def test_expiry_outputs_carry_run_record_and_are_frozen() -> None:
     profile_record = schema.verify_run_record(profile)
     assert profile_record.parameters["share_gamma_unit"].startswith("share_gamma")
     assert profile["share_gamma"].to_numpy(copy=False).flags.writeable is False
+
+
+def test_empty_expiry_tables_raise() -> None:
+    derivatives = _deriv()
+    empty = option_book_frame().iloc[0:0]
+    with pytest.raises(derivatives.DerivativesError, match="non-empty"):
+        derivatives.expiry_ladder(empty, **LADDER)
+    with pytest.raises(derivatives.DerivativesError, match="non-empty"):
+        derivatives.pin_risk_diagnostics(
+            empty,
+            valuation_date=VALUATION_DATE,
+            risk_free_rate=0.05,
+            dividend_yield=0.01,
+            borrow_cost=0.0,
+            day_count="ACT/365",
+            calendar=None,
+            pin_band=2.0,
+            near_expiry_year_fraction=0.10,
+            timestamp=TIMESTAMP,
+            parameters=PARAMETERS,
+            as_of=AS_OF,
+        )
+    with pytest.raises(derivatives.DerivativesError, match="non-empty"):
+        derivatives.gamma_profile(
+            empty,
+            valuation_date=VALUATION_DATE,
+            risk_free_rate=0.05,
+            dividend_yield=0.01,
+            borrow_cost=0.0,
+            day_count="ACT/365",
+            calendar=None,
+            spot_levels=(100.0,),
+            spot_level_mode="absolute",
+            local_spot_step=0.5,
+            timestamp=TIMESTAMP,
+            parameters=PARAMETERS,
+            as_of=AS_OF,
+        )
+
+
+def test_reserved_input_hashes_are_rejected() -> None:
+    derivatives = _deriv()
+    with pytest.raises(derivatives.DerivativesError, match="reserved keys"):
+        derivatives.expiry_ladder(
+            option_book_frame(),
+            **LADDER,
+            input_hashes={"contracts": "a" * 64},
+        )
+    with pytest.raises(derivatives.DerivativesError, match="reserved keys"):
+        derivatives.gamma_profile(
+            option_book_frame(),
+            valuation_date=VALUATION_DATE,
+            risk_free_rate=0.05,
+            dividend_yield=0.01,
+            borrow_cost=0.0,
+            day_count="ACT/365",
+            calendar=None,
+            spot_levels=(100.0,),
+            spot_level_mode="absolute",
+            local_spot_step=0.5,
+            timestamp=TIMESTAMP,
+            parameters=PARAMETERS,
+            as_of=AS_OF,
+            input_hashes={"spot_levels": "b" * 64},
+        )
+
+
+def test_gamma_profile_labels_use_repr() -> None:
+    derivatives = _deriv()
+    neighbour = 100.0 + 1e-14
+    profile = derivatives.gamma_profile(
+        option_book_frame(),
+        valuation_date=VALUATION_DATE,
+        risk_free_rate=0.05,
+        dividend_yield=0.01,
+        borrow_cost=0.0,
+        day_count="ACT/365",
+        calendar=None,
+        spot_levels=(100.0, neighbour),
+        spot_level_mode="absolute",
+        local_spot_step=0.5,
+        timestamp=TIMESTAMP,
+        parameters=PARAMETERS,
+        as_of=AS_OF,
+    )
+    assert list(profile.index) == [f"spot_level={100.0!r}", f"spot_level={neighbour!r}"]
+    assert profile.index.is_unique
+
+
+def test_contract_count_and_gamma_concentration_conventions() -> None:
+    derivatives = _deriv()
+    ladder = derivatives.expiry_ladder(option_book_frame(), **LADDER)
+    assert ladder.loc["2027-01-15", "contract_count"] == pytest.approx(12.0)
+    pin = derivatives.pin_risk_diagnostics(
+        option_book_frame(),
+        valuation_date=VALUATION_DATE,
+        risk_free_rate=0.05,
+        dividend_yield=0.01,
+        borrow_cost=0.0,
+        day_count="ACT/365",
+        calendar=None,
+        pin_band=2.0,
+        near_expiry_year_fraction=0.10,
+        timestamp=TIMESTAMP,
+        parameters=PARAMETERS,
+        as_of=AS_OF,
+    )
+    assert ladder.loc["2027-01-15", "pin_contract_count"] == pytest.approx(
+        abs(float(pin.loc[SYNTHETIC_ISIN, "quantity"]))
+    )
+    concentration = float(ladder.loc["2026-02-16", "gamma_concentration"])
+    assert 0.0 <= concentration <= 1.0
 
 
 def test_expiry_public_names_stay_read_only() -> None:
