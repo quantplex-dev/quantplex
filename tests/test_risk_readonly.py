@@ -197,6 +197,24 @@ def test_stress_public_names_stay_read_only() -> None:
         lowered = name.lower()
         assert not any(token in lowered for token in blocked), name
         assert lowered not in {"trade", "trades"}
+    import quantplex.risk.stress.backtest as backtest
+
+    for name in backtest.__all__:
+        lowered = name.lower()
+        assert not any(token in lowered for token in blocked), name
+        assert lowered not in {"trade", "trades"}
+        assert hasattr(backtest, name)
+    for name in (
+        "var_backtest",
+        "kupiec_pof",
+        "christoffersen",
+        "basel_traffic_light",
+        "binomial_traffic_light",
+        "BacktestReport",
+        "TrafficLightReport",
+    ):
+        assert name in stress.__all__
+        assert name in backtest.__all__
 
 
 def test_resolved_risk_tree_has_no_allocation_solvers() -> None:

@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples"
 PITFALL = EXAMPLES / "pitfalls" / "sharpe_missing_data.py"
 STRESS_PITFALL = EXAMPLES / "pitfalls" / "naive_sqrt_t_var.py"
+BACKTEST_PITFALL = EXAMPLES / "pitfalls" / "var_exception_clustering.py"
 PAGE = ROOT / "docs" / "chapters" / "risk-adjusted-performance.md"
 STRESS_PAGE = ROOT / "docs" / "chapters" / "stress.md"
 
@@ -61,7 +62,7 @@ def test_examples_run() -> None:
     extra = risk_extra_installed()
     _eager_public_names()
     for script in scripts:
-        if script.name == "naive_sqrt_t_var.py" and not extra:
+        if script.name in {"naive_sqrt_t_var.py", "var_exception_clustering.py"} and not extra:
             continue
         runpy.run_path(str(script), run_name="__main__")
 
@@ -116,6 +117,42 @@ def test_naive_sqrt_t_var_example() -> None:
     assert results["fhs_ten_day_es"] >= results["fhs_ten_day_var"]
 
 
+def _load_backtest_pitfall():
+    spec = importlib.util.spec_from_file_location("var_exception_clustering", BACKTEST_PITFALL)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {BACKTEST_PITFALL}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_var_exception_clustering_example() -> None:
+    from quantplex.risk._optional import risk_extra_installed
+
+    _require_example_stack()
+    if not risk_extra_installed():
+        pytest.skip("quantplex[risk] is not installed")
+    results = _load_backtest_pitfall().pitfall_results()
+    assert results["n_obs"] == 250
+    assert results["n_exceptions"] == 4
+    assert round(results["expected_exceptions"], 6) == 2.5
+    assert round(results["observed_rate"], 6) == 0.016
+    assert round(results["lr_pof"], 6) == 0.769138
+    assert round(results["pof_pvalue"], 6) == 0.380484
+    assert results["n00"] == 244
+    assert results["n01"] == 1
+    assert results["n10"] == 1
+    assert results["n11"] == 3
+    assert round(results["lr_ind"], 6) == 23.487554
+    assert round(results["ind_pvalue"], 6) == 0.000001
+    assert round(results["lr_cc"], 6) == 24.256692
+    assert round(results["cc_pvalue"], 6) == 0.000005
+    assert results["basel_zone"] == "green"
+    assert results["kupiec_does_not_reject"]
+    assert results["christoffersen_rejects"]
+    assert results["min_n_warning"]
+
+
 def test_stress_page_quotes_the_example() -> None:
     text = STRESS_PAGE.read_text(encoding="utf-8")
     assert "(stress-sqrt-pitfall)=" in text
@@ -125,6 +162,17 @@ def test_stress_page_quotes_the_example() -> None:
         "reports 0.481522",
         "overstates the ten-day VaR by 0.127424",
         "0.763617 against 0.580455",
+    ):
+        assert snippet in text, snippet
+    assert "(stress-clustering-pitfall)=" in text
+    for snippet in (
+        "four exceptions on four consecutive days",
+        "Kupiec LR_pof is 0.769138",
+        "p-value 0.380484",
+        "Basel green zone",
+        "Christoffersen LR_ind is 23.487554",
+        "independence p-value 0.000001",
+        "LR_cc is 24.256692",
     ):
         assert snippet in text, snippet
 

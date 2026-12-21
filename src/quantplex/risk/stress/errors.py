@@ -27,3 +27,11 @@ class HorizonError(StressError):
 
 class ConfidenceError(StressError):
     """The confidence level is outside the open interval ``(0, 1)``."""
+
+
+class TrafficLightError(StressError):
+    """A traffic-light helper received an input outside its declared scope."""
+
+
+class BacktestError(StressError):
+    """A VaR backtest input, alignment, or exception-count check failed."""
