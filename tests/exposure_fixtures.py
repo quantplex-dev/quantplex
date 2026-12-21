@@ -18,7 +18,7 @@ from schema_fixtures import (
 # Additional fictional labels with valid check digits. Not real securities.
 SYNTHETIC_ISIN_C = "QSQPLX000039"
 SYNTHETIC_ISIN_D = "QSQPLX000047"
-SYNTHETIC_FIGI_ETF_B = "BSGSYNTH0022"
+SYNTHETIC_FIGI_ETF_B = "QSGQPLXFND20"
 SYNTHETIC_FIGI_LEV = "QSGSYNTH0017"
 SYNTHETIC_CASH = "CASH"
 

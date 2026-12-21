@@ -62,6 +62,7 @@ Schema contracts exported by ``quantplex.risk.schema``:
    quantplex.risk.exposure.beta_exposure
    quantplex.risk.exposure.look_through
    quantplex.risk.exposure.GrossNetReport
+   quantplex.risk.exposure.BetaReport
    quantplex.risk.exposure.LookThroughReport
 
 The version constant is :ref:`quantplex-version`.

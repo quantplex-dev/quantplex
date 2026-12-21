@@ -3,6 +3,7 @@
 from quantplex.risk.exposure.beta import BetaReport as BetaReport
 from quantplex.risk.exposure.beta import beta_exposure as beta_exposure
 from quantplex.risk.exposure.errors import ExposureError as ExposureError
+from quantplex.risk.exposure.errors import FutureHoldingsError as FutureHoldingsError
 from quantplex.risk.exposure.errors import LeverageError as LeverageError
 from quantplex.risk.exposure.errors import MissingBetaError as MissingBetaError
 from quantplex.risk.exposure.errors import MissingFxRateError as MissingFxRateError
@@ -18,6 +19,7 @@ from quantplex.risk.exposure.lookthrough import look_through as look_through
 __all__ = [
     "BetaReport",
     "ExposureError",
+    "FutureHoldingsError",
     "GrossNetReport",
     "LeverageError",
     "LookThroughReport",

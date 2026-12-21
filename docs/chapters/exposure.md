@@ -18,9 +18,11 @@ Local amounts translate through caller-supplied FX rates into an explicit base c
 
 Portfolio `as_of` and ETF constituent `as_of` use the same strict typing as the schema: a calendar date or a timezone-aware timestamp. Mixing those kinds raises. A configurable staleness tolerance then warns or raises.
 
-Leveraged and inverse ETFs do not look through linearly. The caller flags them and supplies an explicit leverage factor such as `2.0`, `-1.0`, or `-3.0`. An unconfigured leveraged ETF is rejected. It is not treated as 1x.
+Leveraged and inverse ETFs do not look through linearly. Flagged ETFs without a factor are rejected. Unflagged ETFs default to 1x. The caller supplies an explicit leverage factor such as `2.0`, `-1.0`, or `-3.0` for a flagged fund.
 
-NAV look-through allocates each ETF market value by constituent weight and combines that allocation with any direct holding of the same name. The ETF row is not kept beside its constituents. Economic exposure multiplies the NAV allocation by the leverage factor. Under `raise`, looked-through market value reconciles to NAV exactly. Under `residual`, residual rows stay visible and the gap stays within the declared tolerance.
+NAV look-through allocates each ETF market value by constituent weight and combines that allocation with any direct holding of the same name. The ETF row is not kept beside its constituents. `weight` is the NAV allocation divided by NAV. Economic `exposure` multiplies the NAV allocation by the leverage factor, and `exposure_weight` is that exposure divided by NAV. Residual sleeves, including cash and weight gaps, use the same leverage factor as the fund. Under `raise`, looked-through market value reconciles to NAV within a documented scale-relative tolerance of `1e-9 * max(1.0, abs(nav))`. Constituent weights may differ from 1 by the documented `weight_sum_tolerance`, default `1e-6`. Under `residual`, residual rows stay visible and the gap stays within the declared tolerance.
+
+A constituent snapshot dated after the positions snapshot is lookahead and is rejected. Staleness applies only to older snapshots. Nested ETF constituents are not expanded: `raise` fails, and `residual` reports `nested_etf` rows. A self-holding or multi-ETF cycle always raises. Declared `residual_identifiers` are expected residual rows in both modes.
 
 Every output table carries a `RunRecord` with a caller-supplied UTC timestamp, the table hash, input hashes, versions, and parameters.
 

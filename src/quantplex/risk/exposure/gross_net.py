@@ -16,17 +16,22 @@ import pandas as pd
 from quantplex.risk.exposure._common import (
     attach_output,
     check_on_missing,
+    enforce_reconciliation,
     fraction,
     fx_rate,
     hash_mapping,
     iter_table_rows,
+    merge_parameters,
     normalise_fx_rates,
     positions_frame,
+    protect_input_hashes,
+    record_as_of,
     require_currency_code,
     require_market_value,
     require_tolerance,
     resolve_nav,
     stamp_units,
+    within_tolerance,
 )
 from quantplex.risk.exposure.errors import MissingFxRateError
 from quantplex.risk.schema.provenance import RunRecord, verify_run_record
@@ -57,6 +62,13 @@ _RESIDUAL_UNITS = {
     "currency": Unit.CURRENCY_CODE.value,
     "market_value_local": Unit.CURRENCY_AMOUNT.value,
 }
+_RECON_UNITS = {
+    "nav": Unit.CURRENCY_AMOUNT.value,
+    "translated_net": Unit.CURRENCY_AMOUNT.value,
+    "gap": Unit.CURRENCY_AMOUNT.value,
+    "tolerance": Unit.WEIGHT.value,
+    "within_tolerance": Unit.LABEL.value,
+}
 
 
 @dataclass(frozen=True, eq=False)
@@ -72,6 +84,7 @@ class GrossNetReport:
     _positions: pd.DataFrame
     _summary: pd.DataFrame
     _residuals: pd.DataFrame
+    _reconciliation: pd.DataFrame
     _run: RunRecord
     _long: float
     _short: float
@@ -95,6 +108,11 @@ class GrossNetReport:
     def residuals(self) -> pd.DataFrame:
         """Defensive copy of residual or unmapped rows."""
         return copy_frame(self._residuals)
+
+    @property
+    def reconciliation(self) -> pd.DataFrame:
+        """Defensive copy of the NAV reconciliation report."""
+        return copy_frame(self._reconciliation)
 
     @property
     def run(self) -> RunRecord:
@@ -141,6 +159,7 @@ class GrossNetReport:
         record = verify_run_record(self._summary, self._run)
         verify_run_record(self._positions)
         verify_run_record(self._residuals)
+        verify_run_record(self._reconciliation)
         return record
 
 
@@ -173,25 +192,24 @@ def gross_net_exposure(
         Must include ``conventions`` and ``seed``.
     nav :
         Optional NAV in the base currency. When omitted, NAV is the net
-        base-currency market value of translated holdings.
+        base-currency market value of translated holdings. Untranslated
+        rows require an explicit positive ``nav``.
     on_missing :
         ``raise`` (default) fails on a missing FX rate. ``residual`` reports
         untranslated rows explicitly.
     residual_tolerance :
         NAV-relative tolerance used when ``on_missing`` is ``residual``.
+        ``residual_tolerance=0.0`` rejects any missing-FX gap.
     input_hashes :
-        Optional extra input checksums.
-
-    Returns
-    -------
-    GrossNetReport
-        Translated holdings, summary figures, residual rows, and provenance.
+        Optional extra input checksums. Keys must not collide with computed
+        hashes.
     """
     policy = check_on_missing(on_missing)
-    require_tolerance(residual_tolerance)
+    tolerance = require_tolerance(residual_tolerance)
     base = require_currency_code(base_currency, label="base_currency")
     rates = normalise_fx_rates(fx_rates, base_currency=base)
-    table, _as_of, positions_hash = positions_frame(positions)
+    table, as_of, positions_hash = positions_frame(positions)
+    as_of_value = record_as_of(positions, as_of)
 
     rows: list[dict[str, object]] = []
     residual_rows: list[dict[str, object]] = []
@@ -243,7 +261,22 @@ def gross_net_exposure(
     residuals_out = _residual_table(residual_index, residual_rows)
     net_amount = long_amount + short_amount
     gross_amount = long_amount + abs(short_amount)
-    nav_value = resolve_nav(nav, computed_nav=net_amount)
+    nav_value, nav_source = resolve_nav(
+        nav,
+        computed_nav=net_amount,
+        nav_required=bool(residual_rows),
+    )
+    gap = nav_value - net_amount
+    allowed = 0.0 if policy == "raise" else tolerance
+    if residual_rows or nav is not None:
+        enforce_reconciliation(gap, nav=nav_value, tolerance=allowed)
+    recon = _reconciliation_table(
+        nav=nav_value,
+        translated_net=net_amount,
+        gap=gap,
+        tolerance=allowed,
+        within=within_tolerance(gap, nav=nav_value, tolerance=allowed),
+    )
     summary = _summary_table(
         long_amount=long_amount,
         short_amount=short_amount,
@@ -252,34 +285,59 @@ def gross_net_exposure(
         nav=nav_value,
         base_currency=base,
     )
-    hashes = {
-        "positions": positions_hash,
-        "fx_rates": hash_mapping(rates),
-    }
-    if input_hashes:
-        hashes.update(dict(input_hashes))
+    hashes = protect_input_hashes(
+        {
+            "positions": positions_hash,
+            "fx_rates": hash_mapping(rates),
+        },
+        input_hashes,
+    )
+    params = merge_parameters(
+        parameters,
+        {
+            "on_missing": policy,
+            "residual_tolerance": tolerance,
+            "nav_source": nav_source,
+            "base_currency": base,
+        },
+    )
     attached_positions, _positions_run = attach_output(
         positions_out,
         timestamp=timestamp,
-        parameters=parameters,
+        parameters=params,
         input_hashes=hashes,
+        as_of=as_of_value,
+        on_missing=policy,
     )
     attached_residuals, _residuals_run = attach_output(
         residuals_out,
         timestamp=timestamp,
-        parameters=parameters,
+        parameters=params,
         input_hashes=hashes,
+        as_of=as_of_value,
+        on_missing=policy,
+    )
+    attached_recon, _recon_run = attach_output(
+        recon,
+        timestamp=timestamp,
+        parameters=params,
+        input_hashes=hashes,
+        as_of=as_of_value,
+        on_missing=policy,
     )
     attached_summary, record = attach_output(
         summary,
         timestamp=timestamp,
-        parameters=parameters,
+        parameters=params,
         input_hashes=hashes,
+        as_of=as_of_value,
+        on_missing=policy,
     )
     return GrossNetReport(
         _positions=attached_positions,
         _summary=attached_summary,
         _residuals=attached_residuals,
+        _reconciliation=attached_recon,
         _run=record,
         _long=long_amount,
         _short=short_amount,
@@ -368,3 +426,24 @@ def _summary_table(
     )
     frame["base_currency"] = frame["base_currency"].astype("string")
     return stamp_units(frame, _SUMMARY_UNITS)
+
+
+def _reconciliation_table(
+    *,
+    nav: float,
+    translated_net: float,
+    gap: float,
+    tolerance: float,
+    within: bool,
+) -> pd.DataFrame:
+    frame = pd.DataFrame(
+        {
+            "nav": [nav],
+            "translated_net": [translated_net],
+            "gap": [gap],
+            "tolerance": [tolerance],
+            "within_tolerance": [within],
+        },
+        index=pd.Index(["portfolio"], name="book"),
+    )
+    return stamp_units(frame, _RECON_UNITS)

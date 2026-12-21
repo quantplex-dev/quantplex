@@ -15,20 +15,27 @@ import pandas as pd
 
 from quantplex.risk.exposure._common import (
     attach_output,
+    canonical_label,
     check_on_missing,
+    enforce_reconciliation,
     fraction,
     fx_rate,
     hash_mapping,
     iter_table_rows,
+    merge_parameters,
+    missing_scalar,
     normalise_fx_rates,
     positions_frame,
+    protect_input_hashes,
+    record_as_of,
     require_currency_code,
     require_finite_number,
     require_market_value,
+    require_tolerance,
     resolve_nav,
     stamp_units,
 )
-from quantplex.risk.exposure.errors import MissingBetaError, MissingFxRateError
+from quantplex.risk.exposure.errors import ExposureError, MissingBetaError, MissingFxRateError
 from quantplex.risk.schema.provenance import RunRecord, verify_run_record
 from quantplex.risk.schema.tables import Unit, copy_frame
 
@@ -43,6 +50,7 @@ _SECURITY_UNITS = {
 _SUMMARY_UNITS = {
     "beta_exposure": Unit.CURRENCY_AMOUNT.value,
     "portfolio_beta": Unit.FACTOR_EXPOSURE.value,
+    "beta_coverage": Unit.WEIGHT.value,
     "nav": Unit.CURRENCY_AMOUNT.value,
     "base_currency": Unit.CURRENCY_CODE.value,
 }
@@ -63,6 +71,7 @@ class BetaReport:
     _run: RunRecord
     _beta_exposure: float
     _portfolio_beta: float
+    _beta_coverage: float
     _nav: float
     _base_currency: str
     _on_missing: Literal["raise", "residual"]
@@ -98,6 +107,11 @@ class BetaReport:
         return self._portfolio_beta
 
     @property
+    def beta_coverage(self) -> float:
+        """Share of absolute translated market value that has a beta."""
+        return self._beta_coverage
+
+    @property
     def nav(self) -> float:
         """NAV used for portfolio beta."""
         return self._nav
@@ -130,6 +144,7 @@ def beta_exposure(
     parameters: Mapping[str, Any],
     nav: float | None = None,
     on_missing: str = "raise",
+    residual_tolerance: float = 0.0,
     input_hashes: Mapping[str, str] | None = None,
 ) -> BetaReport:
     """Report security and portfolio beta exposure.
@@ -140,7 +155,7 @@ def beta_exposure(
         :class:`~quantplex.risk.schema.Positions` or a positions table.
     betas :
         Mapping of identifier to beta, or a table indexed by identifier with
-        a ``beta`` column.
+        a ``beta`` column. Duplicate identifiers are rejected.
     base_currency :
         Reporting currency.
     fx_rates :
@@ -155,23 +170,31 @@ def beta_exposure(
     on_missing :
         ``raise`` (default) fails on a missing beta or FX rate. ``residual``
         reports those holdings as residual rows.
+    residual_tolerance :
+        NAV-relative tolerance on uncovered absolute market value.
     input_hashes :
-        Optional extra input checksums.
+        Optional extra input checksums. Keys must not collide with computed
+        hashes.
     """
     policy = check_on_missing(on_missing)
+    tolerance = require_tolerance(residual_tolerance)
     base = require_currency_code(base_currency, label="base_currency")
     rates = normalise_fx_rates(fx_rates, base_currency=base)
     beta_map = _beta_map(betas)
-    table, _as_of, positions_hash = positions_frame(positions)
+    table, as_of, positions_hash = positions_frame(positions)
+    as_of_value = record_as_of(positions, as_of)
 
     rows: list[dict[str, object]] = []
     residual_rows: list[dict[str, object]] = []
     residual_index: list[str] = []
     total_beta_exposure = 0.0
     net_amount = 0.0
+    covered_abs = 0.0
+    total_abs = 0.0
+    uncovered_abs = 0.0
 
     for identifier, row in iter_table_rows(table):
-        label = str(identifier)
+        label = canonical_label(identifier, label="positions identifier")
         local_mv = require_market_value(row["market_value"], identifier=label)
         currency = require_currency_code(row["currency"], label="currency")
         kind = str(row["identifier_kind"])
@@ -191,7 +214,9 @@ def beta_exposure(
             continue
         base_mv = local_mv * rate
         net_amount += base_mv
-        if label not in beta_map:
+        total_abs += abs(base_mv)
+        beta = beta_map.get(label)
+        if beta is None:
             if policy == "raise":
                 raise MissingBetaError(label)
             residual_index.append(label)
@@ -202,8 +227,9 @@ def beta_exposure(
                     "market_value_local": local_mv,
                 }
             )
+            uncovered_abs += abs(base_mv)
             continue
-        beta = beta_map[label]
+        covered_abs += abs(base_mv)
         exposure = base_mv * beta
         total_beta_exposure += exposure
         rows.append(
@@ -217,40 +243,67 @@ def beta_exposure(
             }
         )
 
-    nav_value = resolve_nav(nav, computed_nav=net_amount)
+    nav_value, nav_source = resolve_nav(
+        nav,
+        computed_nav=net_amount,
+        nav_required=any(str(row["reason"]) == "missing_fx" for row in residual_rows),
+    )
+    coverage = 1.0 if total_abs == 0.0 else covered_abs / total_abs
+    allowed = 0.0 if policy == "raise" else tolerance
+    if policy == "residual":
+        enforce_reconciliation(uncovered_abs, nav=nav_value, tolerance=allowed)
     securities = _securities_table(rows, nav=nav_value)
     residuals = _residual_table(residual_index, residual_rows)
     portfolio_beta = fraction(total_beta_exposure, nav_value)
     summary = _summary_table(
         beta_exposure=total_beta_exposure,
         portfolio_beta=portfolio_beta,
+        beta_coverage=coverage,
         nav=nav_value,
         base_currency=base,
     )
-    hashes = {
-        "positions": positions_hash,
-        "fx_rates": hash_mapping(rates),
-        "betas": hash_mapping(beta_map),
-    }
-    if input_hashes:
-        hashes.update(dict(input_hashes))
+    hashes = protect_input_hashes(
+        {
+            "positions": positions_hash,
+            "fx_rates": hash_mapping(rates),
+            "betas": hash_mapping(
+                {key: value for key, value in beta_map.items() if value is not None}
+            ),
+        },
+        input_hashes,
+    )
+    params = merge_parameters(
+        parameters,
+        {
+            "on_missing": policy,
+            "residual_tolerance": tolerance,
+            "nav_source": nav_source,
+            "base_currency": base,
+        },
+    )
     attached_securities, _ = attach_output(
         securities,
         timestamp=timestamp,
-        parameters=parameters,
+        parameters=params,
         input_hashes=hashes,
+        as_of=as_of_value,
+        on_missing=policy,
     )
     attached_residuals, _ = attach_output(
         residuals,
         timestamp=timestamp,
-        parameters=parameters,
+        parameters=params,
         input_hashes=hashes,
+        as_of=as_of_value,
+        on_missing=policy,
     )
     attached_summary, record = attach_output(
         summary,
         timestamp=timestamp,
-        parameters=parameters,
+        parameters=params,
         input_hashes=hashes,
+        as_of=as_of_value,
+        on_missing=policy,
     )
     return BetaReport(
         _securities=attached_securities,
@@ -259,33 +312,46 @@ def beta_exposure(
         _run=record,
         _beta_exposure=total_beta_exposure,
         _portfolio_beta=portfolio_beta,
+        _beta_coverage=coverage,
         _nav=nav_value,
         _base_currency=base,
         _on_missing=policy,
     )
 
 
-def _beta_map(betas: object) -> dict[str, float]:
+def _beta_map(betas: object) -> dict[str, float | None]:
+    mapping: dict[str, float | None] = {}
     if isinstance(betas, pd.DataFrame):
         if "beta" not in betas.columns:
             raise MissingBetaError("beta")
-        mapping: dict[str, float] = {}
+        if not bool(betas.index.is_unique):
+            raise ExposureError("betas index labels must be unique")
         for identifier, value in list(betas["beta"].items()):
-            mapping[str(identifier)] = require_finite_number(value, label=f"beta[{identifier}]")
+            _store_beta(mapping, identifier, value)
         return mapping
     if isinstance(betas, pd.Series):
-        mapping = {}
+        if not bool(betas.index.is_unique):
+            raise ExposureError("betas index labels must be unique")
         series_map = cast(dict[object, object], betas.to_dict())
         for identifier, value in series_map.items():
-            mapping[str(identifier)] = require_finite_number(value, label=f"beta[{identifier}]")
+            _store_beta(mapping, identifier, value)
         return mapping
     if not isinstance(betas, Mapping):
         raise TypeError("betas must be a mapping, Series, or DataFrame")
-    mapping = {}
     items = list(cast(Mapping[object, object], betas).items())
     for key, value in items:
-        mapping[str(key)] = require_finite_number(value, label=f"beta[{key}]")
+        _store_beta(mapping, key, value)
     return mapping
+
+
+def _store_beta(mapping: dict[str, float | None], identifier: object, value: object) -> None:
+    label = canonical_label(identifier, label="beta identifier")
+    if label in mapping:
+        raise ExposureError(f"duplicate beta identifier {label!r}")
+    if missing_scalar(value):
+        mapping[label] = None
+        return
+    mapping[label] = require_finite_number(value, label=f"beta[{label}]")
 
 
 def _securities_table(rows: list[dict[str, object]], *, nav: float) -> pd.DataFrame:
@@ -346,6 +412,7 @@ def _summary_table(
     *,
     beta_exposure: float,
     portfolio_beta: float,
+    beta_coverage: float,
     nav: float,
     base_currency: str,
 ) -> pd.DataFrame:
@@ -353,6 +420,7 @@ def _summary_table(
         {
             "beta_exposure": [beta_exposure],
             "portfolio_beta": [portfolio_beta],
+            "beta_coverage": [beta_coverage],
             "nav": [nav],
             "base_currency": [base_currency],
         },

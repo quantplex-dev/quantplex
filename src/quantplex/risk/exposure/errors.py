@@ -49,6 +49,14 @@ class StaleHoldingsError(ExposureError):
         super().__init__(message)
 
 
+class FutureHoldingsError(ExposureError):
+    """A constituent snapshot is dated after the positions snapshot."""
+
+    def __init__(self, etf: str, message: str) -> None:
+        self.etf = etf
+        super().__init__(message)
+
+
 class LeverageError(ExposureError):
     """A leveraged or inverse ETF was not given an explicit leverage factor."""
 

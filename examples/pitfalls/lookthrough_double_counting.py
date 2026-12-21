@@ -33,7 +33,7 @@ TIMESTAMP = datetime(2026, 12, 18, 21, 0, tzinfo=UTC)
 PARAMETERS = {"conventions": "quantplex.risk.exposure.v1", "seed": 7}
 NAME = "QSQPLX000013"
 OTHER = "QSQPLX000021"
-FUND = "BSGSYNTH0013"
+FUND = "QSGQPLXFND11"
 
 
 def naive_results() -> dict[str, object]:

@@ -3,8 +3,10 @@
 Direct holdings and looked-through ETF constituents are combined without
 double counting. NAV look-through allocates each ETF market value by
 constituent weight. Economic exposure multiplies that allocation by an
-explicit leverage factor. Leveraged and inverse ETFs are never treated as
-1x in silence. This module reports. It does not choose holdings.
+explicit leverage factor. Flagged leveraged or inverse ETFs without a
+factor are rejected. Unflagged ETFs default to 1x. Residual sleeves use
+the same leverage factor as the fund. This module reports. It does not
+choose holdings.
 """
 
 from __future__ import annotations
@@ -17,15 +19,21 @@ from typing import Any, Literal
 import pandas as pd
 
 from quantplex.risk.exposure._common import (
+    DEFAULT_WEIGHT_SUM_TOLERANCE,
     attach_output,
+    canonical_label,
+    canonical_labels,
     check_on_missing,
     check_on_stale,
     check_stale,
+    enforce_reconciliation,
     fx_rate,
     hash_mapping,
     iter_table_rows,
+    merge_parameters,
     normalise_fx_rates,
     positions_frame,
+    protect_input_hashes,
     require_currency_code,
     require_finite_number,
     require_market_value,
@@ -40,12 +48,11 @@ from quantplex.risk.exposure.errors import (
     LeverageError,
     MissingFxRateError,
     MissingHoldingsError,
-    ReconciliationError,
     UnmappedConstituentError,
 )
 from quantplex.risk.schema.constituents import Constituents
 from quantplex.risk.schema.positions import Positions
-from quantplex.risk.schema.provenance import RunRecord, hash_table, verify_run_record
+from quantplex.risk.schema.provenance import RunRecord, hash_bytes, hash_table, verify_run_record
 from quantplex.risk.schema.tables import Unit, copy_frame, normalize_as_of
 
 _HOLDING_UNITS = {
@@ -53,6 +60,7 @@ _HOLDING_UNITS = {
     "market_value": Unit.CURRENCY_AMOUNT.value,
     "exposure": Unit.CURRENCY_AMOUNT.value,
     "weight": Unit.WEIGHT.value,
+    "exposure_weight": Unit.WEIGHT.value,
     "source": Unit.LABEL.value,
 }
 _RESIDUAL_UNITS = {
@@ -61,6 +69,8 @@ _RESIDUAL_UNITS = {
     "weight": Unit.WEIGHT.value,
     "market_value": Unit.CURRENCY_AMOUNT.value,
     "exposure": Unit.CURRENCY_AMOUNT.value,
+    "currency": Unit.CURRENCY_CODE.value,
+    "market_value_local": Unit.CURRENCY_AMOUNT.value,
 }
 _RECON_UNITS = {
     "nav": Unit.CURRENCY_AMOUNT.value,
@@ -77,8 +87,10 @@ class LookThroughReport:
     """Read-only look-through report.
 
     :attr:`holdings` combines direct names and looked-through constituents.
-    :attr:`market_value` on that table is the NAV allocation. :attr:`exposure`
-    applies the ETF leverage factor. Residual rows stay explicit.
+    :attr:`market_value` on that table is the NAV allocation. :attr:`weight`
+    is that allocation divided by NAV. :attr:`exposure` applies the ETF
+    leverage factor, and :attr:`exposure_weight` is exposure divided by NAV.
+    Residual rows stay explicit.
     """
 
     _holdings: pd.DataFrame
@@ -160,6 +172,7 @@ def look_through(
     mapped_identifiers: Collection[str] | None = None,
     on_missing: str = "raise",
     residual_tolerance: float = 0.0,
+    weight_sum_tolerance: float = DEFAULT_WEIGHT_SUM_TOLERANCE,
     stale_tolerance: timedelta = timedelta(0),
     on_stale: str = "raise",
     input_hashes: Mapping[str, str] | None = None,
@@ -171,10 +184,12 @@ def look_through(
     positions :
         Frozen holdings snapshot. Must be a :class:`~quantplex.risk.schema.Positions` contract.
     constituents :
-        Constituent snapshots keyed by ETF identifier.
+        Constituent snapshots keyed by ETF identifier. Each snapshot's own
+        ETF identifier must match the key.
     etfs :
         Identifiers that must be looked through. A held ETF without a
-        snapshot is missing holdings.
+        snapshot is missing holdings. A held identifier with a supplied
+        snapshot that is missing from ``etfs`` is rejected or reported.
     base_currency :
         Reporting currency.
     fx_rates :
@@ -185,45 +200,58 @@ def look_through(
         Must include ``conventions`` and ``seed``.
     nav :
         Optional NAV in the base currency. When omitted, NAV is the net
-        base-currency market value of the book.
+        base-currency market value of the book. Untranslated rows require
+        an explicit positive ``nav``.
     leverage :
         Explicit leverage factors, such as ``2.0``, ``-1.0``, or ``-3.0``.
     leveraged_etfs :
         ETFs that must not be treated as 1x. Each must appear in
-        ``leverage``.
+        ``leverage``. Unflagged ETFs default to 1x.
     residual_identifiers :
-        Constituent labels treated as cash, collateral, or other residual
-        buckets rather than securities.
+        Constituent labels treated as expected residual buckets, such as
+        cash or collateral, in both ``raise`` and ``residual`` modes.
     mapped_identifiers :
         When given, a constituent outside this set is unmapped.
     on_missing :
         ``raise`` (default) fails on unmapped constituents, missing FX,
-        missing ETF holdings, or weights that do not sum to 1. ``residual``
-        reports those gaps as residual rows.
+        missing ETF holdings, nested ETFs, or weights that do not sum to 1
+        within ``weight_sum_tolerance``. ``residual`` reports those gaps as
+        residual rows. Cycles always raise.
     residual_tolerance :
         NAV-relative reconciliation tolerance.
+    weight_sum_tolerance :
+        Absolute tolerance on constituent weights summing to 1. The default
+        ``1e-6`` accepts 6-dp rounded holdings files.
     stale_tolerance :
-        Maximum allowed distance between positions ``as_of`` and a
-        constituent snapshot ``as_of``.
+        Maximum allowed age of a constituent snapshot relative to positions
+        ``as_of``. Lookahead snapshots are always rejected.
     on_stale :
         ``raise`` (default) or ``warn`` when a snapshot is stale.
     input_hashes :
-        Optional extra input checksums.
+        Optional extra input checksums. Keys must not collide with computed
+        hashes.
     """
     if not isinstance(positions, Positions):
         raise TypeError("positions must be a Positions contract")
     policy = check_on_missing(on_missing)
     stale_policy = check_on_stale(on_stale)
     tolerance = require_tolerance(residual_tolerance)
+    weight_tol = require_tolerance(weight_sum_tolerance, label="weight_sum_tolerance")
     stale_limit = require_timedelta(stale_tolerance)
     base = require_currency_code(base_currency, label="base_currency")
     rates = normalise_fx_rates(fx_rates, base_currency=base)
-    etf_set = {str(item) for item in etfs}
-    flagged = {str(item) for item in (leveraged_etfs or ())}
-    residual_ids = {str(item).upper() for item in (residual_identifiers or ())}
-    mapped = None if mapped_identifiers is None else {str(item) for item in mapped_identifiers}
+    etf_set = canonical_labels(etfs, label="etf")
+    flagged = canonical_labels(leveraged_etfs, label="leveraged_etf")
+    residual_ids = canonical_labels(residual_identifiers, label="residual_identifier")
+    mapped = (
+        None
+        if mapped_identifiers is None
+        else canonical_labels(mapped_identifiers, label="mapped_identifier")
+    )
     factors = _leverage_map(leverage)
     _require_flagged_leverage(flagged, factors)
+    snapshots = _canonical_constituents(constituents)
+    _reject_cycles(snapshots, etf_set)
 
     positions.verify()
     table, positions_as_of, positions_hash = positions_frame(positions)
@@ -234,6 +262,7 @@ def look_through(
     residual_rows: list[dict[str, object]] = []
     residual_index: list[str] = []
     book_nav = 0.0
+    untranslated = False
     hashes: dict[str, str] = {
         "positions": positions_hash,
         "fx_rates": hash_mapping(rates),
@@ -241,7 +270,7 @@ def look_through(
     }
 
     for identifier, row in iter_table_rows(table):
-        label = str(identifier)
+        label = canonical_label(identifier, label="positions identifier")
         local_mv = require_market_value(row["market_value"], identifier=label)
         currency = require_currency_code(row["currency"], label="currency")
         kind = str(row["identifier_kind"])
@@ -250,6 +279,7 @@ def look_through(
         except MissingFxRateError:
             if policy == "raise":
                 raise
+            untranslated = True
             _add_residual(
                 residual_index,
                 residual_rows,
@@ -259,10 +289,31 @@ def look_through(
                 weight=float("nan"),
                 market_value=0.0,
                 exposure=0.0,
+                currency=currency,
+                market_value_local=local_mv,
             )
             continue
         base_mv = local_mv * rate
         book_nav += base_mv
+        snapshot = snapshots.get(label)
+        if snapshot is not None and label not in etf_set:
+            if policy == "raise":
+                raise ExposureError(
+                    f"held identifier {label!r} has a constituent snapshot but is missing from etfs"
+                )
+            _add_residual(
+                residual_index,
+                residual_rows,
+                key=f"UNLISTED_ETF:{label}",
+                etf=label,
+                reason="unlisted_etf",
+                weight=1.0,
+                market_value=base_mv,
+                exposure=base_mv,
+                currency=currency,
+                market_value_local=local_mv,
+            )
+            continue
         if label not in etf_set:
             _add_holding(
                 holdings,
@@ -273,7 +324,7 @@ def look_through(
                 source="direct",
             )
             continue
-        snapshot = constituents.get(label)
+        factor = _resolve_leverage(label, factors=factors, flagged=flagged)
         if snapshot is None:
             if policy == "raise":
                 raise MissingHoldingsError(label)
@@ -285,11 +336,14 @@ def look_through(
                 reason="missing_holdings",
                 weight=1.0,
                 market_value=base_mv,
-                exposure=base_mv,
+                exposure=base_mv * factor,
+                currency=currency,
+                market_value_local=local_mv,
             )
             continue
         snapshot.verify()
         hashes[f"constituents:{label}"] = hash_table(snapshot.table)
+        hashes[f"constituents_etf:{label}"] = hash_bytes(snapshot.etf.value.encode("utf-8"))
         check_stale(
             etf=label,
             positions_as_of=positions_as_of,
@@ -297,7 +351,6 @@ def look_through(
             stale_tolerance=stale_limit,
             on_stale=stale_policy,
         )
-        factor = _resolve_leverage(label, factors=factors, flagged=flagged)
         _look_through_etf(
             snapshot,
             etf=label,
@@ -308,19 +361,23 @@ def look_through(
             residual_rows=residual_rows,
             residual_ids=residual_ids,
             mapped=mapped,
+            etf_set=etf_set,
+            snapshot_ids=set(snapshots),
             policy=policy,
+            weight_sum_tolerance=weight_tol,
         )
 
     looked_through_mv = sum(_number(item["market_value"]) for item in holdings.values())
     residual_mv = sum(_number(item["market_value"]) for item in residual_rows)
-    nav_value = resolve_nav(nav, computed_nav=book_nav)
+    nav_value, nav_source = resolve_nav(
+        nav,
+        computed_nav=book_nav,
+        nav_required=untranslated,
+    )
     gap = nav_value - looked_through_mv - residual_mv
     allowed = 0.0 if policy == "raise" else tolerance
+    enforce_reconciliation(gap, nav=nav_value, tolerance=allowed)
     reconciled = within_tolerance(gap, nav=nav_value, tolerance=allowed)
-    if not reconciled:
-        raise ReconciliationError(
-            "look-through market value does not reconcile to NAV within the declared tolerance"
-        )
 
     holdings_table = _holdings_table(holdings, nav=nav_value)
     residuals_table = _residuals_table(residual_index, residual_rows)
@@ -332,25 +389,48 @@ def look_through(
         tolerance=allowed,
         within=reconciled,
     )
-    if input_hashes:
-        hashes.update(dict(input_hashes))
+    hashes = protect_input_hashes(hashes, input_hashes)
+    params = merge_parameters(
+        parameters,
+        {
+            "as_of": str(positions_as_of),
+            "contract": "look_through",
+            "on_missing": policy,
+            "on_stale": stale_policy,
+            "stale_tolerance": str(stale_limit),
+            "residual_tolerance": tolerance,
+            "weight_sum_tolerance": weight_tol,
+            "etfs": sorted(etf_set),
+            "leveraged_etfs": sorted(flagged),
+            "residual_identifiers": sorted(residual_ids),
+            "mapped_identifiers": None if mapped is None else sorted(mapped),
+            "nav_source": nav_source,
+            "base_currency": base,
+        },
+    )
     attached_holdings, _ = attach_output(
         holdings_table,
         timestamp=timestamp,
-        parameters=parameters,
+        parameters=params,
         input_hashes=hashes,
+        as_of=positions_as_of,
+        on_missing=policy,
     )
     attached_residuals, _ = attach_output(
         residuals_table,
         timestamp=timestamp,
-        parameters=parameters,
+        parameters=params,
         input_hashes=hashes,
+        as_of=positions_as_of,
+        on_missing=policy,
     )
     attached_recon, record = attach_output(
         recon_table,
         timestamp=timestamp,
-        parameters=parameters,
+        parameters=params,
         input_hashes=hashes,
+        as_of=positions_as_of,
+        on_missing=policy,
     )
     return LookThroughReport(
         _holdings=attached_holdings,
@@ -369,15 +449,63 @@ def _number(value: object) -> float:
     return require_finite_number(value, label="exposure amount")
 
 
+def _canonical_constituents(
+    constituents: Mapping[str, Constituents],
+) -> dict[str, Constituents]:
+    cleaned: dict[str, Constituents] = {}
+    for key, snapshot in constituents.items():
+        canon = canonical_label(key, label="constituents key")
+        if snapshot.etf.value != canon:
+            raise ExposureError(
+                f"constituents key {canon!r} does not match snapshot ETF {snapshot.etf.value!r}"
+            )
+        if canon in cleaned:
+            raise ExposureError(f"duplicate constituents key {canon!r}")
+        cleaned[canon] = snapshot
+    return cleaned
+
+
+def _reject_cycles(snapshots: Mapping[str, Constituents], etf_set: set[str]) -> None:
+    graph: dict[str, list[str]] = {}
+    nested_ids = etf_set | set(snapshots)
+    for etf, snapshot in snapshots.items():
+        children: list[str] = []
+        for identifier, _row in iter_table_rows(snapshot.table):
+            label = canonical_label(identifier, label="constituent identifier")
+            if label == etf or label in nested_ids:
+                children.append(label)
+        graph[etf] = children
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def walk(node: str) -> None:
+        if node in visiting:
+            raise ExposureError(f"ETF look-through cycle involving {node!r}")
+        if node in visited:
+            return
+        visiting.add(node)
+        for child in graph.get(node, ()):
+            if child == node or child in graph:
+                walk(child)
+        visiting.remove(node)
+        visited.add(node)
+
+    for etf in graph:
+        walk(etf)
+
+
 def _leverage_map(leverage: Mapping[str, float] | None) -> dict[str, float]:
     if leverage is None:
         return {}
     cleaned: dict[str, float] = {}
     for key, value in leverage.items():
-        factor = require_finite_number(value, label=f"leverage[{key}]")
+        canon = canonical_label(key, label="leverage key")
+        factor = require_finite_number(value, label=f"leverage[{canon}]")
         if factor == 0.0:
-            raise ExposureError(f"leverage[{key}] must be non-zero")
-        cleaned[str(key)] = factor
+            raise ExposureError(f"leverage[{canon}] must be non-zero")
+        if canon in cleaned:
+            raise ExposureError(f"duplicate leverage key {canon!r}")
+        cleaned[canon] = factor
     return cleaned
 
 
@@ -411,18 +539,54 @@ def _look_through_etf(
     residual_rows: list[dict[str, object]],
     residual_ids: set[str],
     mapped: set[str] | None,
+    etf_set: set[str],
+    snapshot_ids: set[str],
     policy: Literal["raise", "residual"],
+    weight_sum_tolerance: float,
 ) -> None:
     table = snapshot.table
     weight_sum = 0.0
+    nested_ids = etf_set | snapshot_ids
     for identifier, row in iter_table_rows(table):
-        label = str(identifier)
+        label = canonical_label(identifier, label="constituent identifier")
         weight = require_finite_number(row["weight"], label=f"weight[{label}]")
         weight_sum += weight
         kind = str(row["identifier_kind"])
         allocated = etf_market_value * weight
         exposure = allocated * leverage
-        residual_reason = _residual_reason(label, mapped=mapped, residual_ids=residual_ids)
+        if label == etf or label in nested_ids:
+            if policy == "raise":
+                raise ExposureError(
+                    f"nested ETF constituent {label!r} in ETF {etf!r} is not expanded"
+                )
+            _add_residual(
+                residual_index,
+                residual_rows,
+                key=f"NESTED:{etf}:{label}",
+                etf=etf,
+                reason="nested_etf",
+                weight=weight,
+                market_value=allocated,
+                exposure=exposure,
+                currency="",
+                market_value_local=float("nan"),
+            )
+            continue
+        if label in residual_ids:
+            _add_residual(
+                residual_index,
+                residual_rows,
+                key=f"RESIDUAL_ID:{etf}:{label}",
+                etf=etf,
+                reason="residual_identifier",
+                weight=weight,
+                market_value=allocated,
+                exposure=exposure,
+                currency="",
+                market_value_local=float("nan"),
+            )
+            continue
+        residual_reason = _residual_reason(label, mapped=mapped)
         if residual_reason is not None:
             if policy == "raise":
                 raise UnmappedConstituentError(f"unmapped constituent {label!r} in ETF {etf!r}")
@@ -435,6 +599,8 @@ def _look_through_etf(
                 weight=weight,
                 market_value=allocated,
                 exposure=exposure,
+                currency="",
+                market_value_local=float("nan"),
             )
             continue
         _add_holding(
@@ -446,7 +612,7 @@ def _look_through_etf(
             source="lookthrough",
         )
     gap_weight = 1.0 - weight_sum
-    if abs(gap_weight) <= 1e-12:
+    if abs(gap_weight) <= weight_sum_tolerance:
         return
     if policy == "raise":
         raise UnmappedConstituentError(
@@ -462,17 +628,12 @@ def _look_through_etf(
         weight=gap_weight,
         market_value=allocated,
         exposure=allocated * leverage,
+        currency="",
+        market_value_local=float("nan"),
     )
 
 
-def _residual_reason(
-    identifier: str,
-    *,
-    mapped: set[str] | None,
-    residual_ids: set[str],
-) -> str | None:
-    if identifier.upper() in residual_ids:
-        return "residual_identifier"
+def _residual_reason(identifier: str, *, mapped: set[str] | None) -> str | None:
     if mapped is not None and identifier not in mapped:
         return "unmapped"
     return None
@@ -512,6 +673,8 @@ def _add_residual(
     weight: float,
     market_value: float,
     exposure: float,
+    currency: str,
+    market_value_local: float,
 ) -> None:
     residual_index.append(key)
     residual_rows.append(
@@ -521,6 +684,8 @@ def _add_residual(
             "weight": weight,
             "market_value": market_value,
             "exposure": exposure,
+            "currency": currency,
+            "market_value_local": market_value_local,
         }
     )
 
@@ -533,6 +698,7 @@ def _holdings_table(holdings: Mapping[str, Mapping[str, object]], *, nav: float)
                 "market_value": pd.Series(dtype="float64"),
                 "exposure": pd.Series(dtype="float64"),
                 "weight": pd.Series(dtype="float64"),
+                "exposure_weight": pd.Series(dtype="float64"),
                 "source": pd.Series(dtype="string"),
             },
             index=pd.Index([], name="identifier"),
@@ -549,12 +715,14 @@ def _holdings_table(holdings: Mapping[str, Mapping[str, object]], *, nav: float)
         index=pd.Index(identifiers, name="identifier"),
     )
     frame["weight"] = frame["market_value"] / nav
+    frame["exposure_weight"] = frame["exposure"] / nav
     frame = frame.astype(
         {
             "identifier_kind": "string",
             "market_value": "float64",
             "exposure": "float64",
             "weight": "float64",
+            "exposure_weight": "float64",
             "source": "string",
         }
     )
@@ -570,6 +738,8 @@ def _residuals_table(index: list[str], rows: list[dict[str, object]]) -> pd.Data
                 "weight": pd.Series(dtype="float64"),
                 "market_value": pd.Series(dtype="float64"),
                 "exposure": pd.Series(dtype="float64"),
+                "currency": pd.Series(dtype="string"),
+                "market_value_local": pd.Series(dtype="float64"),
             },
             index=pd.Index([], name="residual"),
         )
@@ -582,6 +752,8 @@ def _residuals_table(index: list[str], rows: list[dict[str, object]]) -> pd.Data
             "weight": "float64",
             "market_value": "float64",
             "exposure": "float64",
+            "currency": "string",
+            "market_value_local": "float64",
         }
     )
     return stamp_units(frame, _RESIDUAL_UNITS)
