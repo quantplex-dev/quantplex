@@ -10,7 +10,7 @@ import quantplex as qpx
 
 quantplex 0.0.2 does not apply the book-core calculation rules on this page. There is no book-core function to apply them to. They are written down so the first working release has one place to point at, and so other pages can link here instead of repeating them.
 
-`import quantplex.risk` loads a namespace and does not import NumPy. Framework subpackages load on access. `quantplex.risk.schema` defines table contracts, identifier labels, and run records. `quantplex.risk.derivatives` prices European options, reports Greeks, solves implied volatility, revalues a spot-by-vol grid, and diagnoses SVI surfaces. Exposure, tracking, stress, and policy calculations are not in this release.
+`import quantplex.risk` loads a namespace and does not import NumPy. Framework subpackages load on access. `quantplex.risk.schema` defines table contracts, identifier labels, and run records. `quantplex.risk.derivatives` prices European options, reports Greeks, solves implied volatility, revalues a spot-by-vol grid, diagnoses SVI surfaces, reports expiry ladders, and measures rates and FX sensitivities. Exposure, tracking, stress, and policy calculations are not in this release.
 
 (conventions-layers)=
 ## Two layers

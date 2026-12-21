@@ -13,7 +13,8 @@ generated module page to ``api/_generated/`` when the docs are built.
 generated module page lists them when the docs are built with the ``risk``
 extra installed. ``quantplex.risk.schema`` documents the table contracts.
 ``quantplex.risk.derivatives`` documents European prices, Greeks,
-implied volatility, spot-by-vol revaluation, and SVI surface diagnostics.
+implied volatility, spot-by-vol revaluation, SVI surface diagnostics,
+expiry ladders, and rates/FX sensitivities.
 ``quantplex.dates.year_fraction`` documents the day-count year fraction.
 This release has no book-core calculation functions.
 
@@ -64,6 +65,15 @@ European option measurement exported by ``quantplex.risk.derivatives``:
    quantplex.risk.derivatives.validate_svi_slice
    quantplex.risk.derivatives.validate_svi_surface
    quantplex.risk.derivatives.calibrate_svi
+   quantplex.risk.derivatives.expiry_ladder
+   quantplex.risk.derivatives.pin_risk_diagnostics
+   quantplex.risk.derivatives.gamma_profile
+   quantplex.risk.derivatives.YieldCurve
+   quantplex.risk.derivatives.present_value_cashflows
+   quantplex.risk.derivatives.parallel_dv01
+   quantplex.risk.derivatives.key_rate_dv01
+   quantplex.risk.derivatives.option_rate_dv01
+   quantplex.risk.derivatives.fx_delta
 
 Day-count year fractions exported by ``quantplex.dates``:
 
