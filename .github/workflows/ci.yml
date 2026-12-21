@@ -115,6 +115,26 @@ jobs:
       - name: Test
         run: python -m pytest
 
+  risk-xcheck:
+    name: risk xcheck 3.12
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install risk, risk-dev, and risk-xcheck
+        run: python -m pip install -e ".[risk,risk-dev,risk-xcheck]"
+      - name: Run QuantLib and vollib cross-checks
+        run: |
+          set -euo pipefail
+          python -m pytest tests/test_risk_derivatives_xcheck.py -q --tb=short -ra | tee /tmp/xcheck.txt
+          if grep -q "skipped" /tmp/xcheck.txt; then
+            echo "risk-xcheck tests must not skip" >&2
+            exit 1
+          fi
+
   licences:
     name: licences ${{ matrix.python-version }}
     runs-on: ubuntu-latest
@@ -150,7 +170,7 @@ jobs:
           set -euo pipefail
           # QuantLib's CPython wheel is cp39-abi3, which pip installs on
           # CPython 3.11–3.13. There is no cp313-specific wheel. A missing
-          # wheel fails this job. vollib is the maintained MIT distribution.
+          # wheel fails this job. QuantLib is modified-BSD. vollib is MIT.
           echo "QuantLib wheel note: cp39-abi3 manylinux (CPython 3.11–3.13); no cp313-specific tag."
           python -m pip install --only-binary=QuantLib "QuantLib>=1.38" "vollib>=1.0.11"
           python -c "import QuantLib, vollib; print('QuantLib', QuantLib.__version__)"

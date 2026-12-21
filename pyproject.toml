@@ -69,8 +69,9 @@ risk-dev = [
 ]
 # Test-only numerical cross-checks. Not imported by the library.
 # QuantLib publishes a CPython cp39-abi3 manylinux wheel, which installs on
-# CPython 3.11–3.13. There is no cp313-specific wheel. vollib replaces the
-# deprecated py_vollib distribution; both names are MIT.
+# CPython 3.11–3.13. There is no cp313-specific wheel. QuantLib is
+# modified-BSD. vollib replaces the deprecated py_vollib distribution and
+# is MIT.
 risk-xcheck = [
     "QuantLib>=1.38",
     "vollib>=1.0.11",
@@ -109,6 +110,7 @@ select = ["E4", "E7", "E9", "F", "I", "UP", "B"]
 "docs/conf.py" = ["E402"]
 # The extra is checked before pandas-backed schema modules load.
 "src/quantplex/risk/schema/__init__.py" = ["E402"]
+"src/quantplex/risk/derivatives/__init__.py" = ["E402"]
 
 [tool.mypy]
 python_version = "3.11"

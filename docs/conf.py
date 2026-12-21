@@ -91,6 +91,7 @@ import pandas as pd
 # Autosummary imports quantplex.risk before doctests run, which binds the
 # lazy namespace onto the package. Drop it so a doctest sees a fresh import.
 qpx.__dict__.pop("risk", None)
+qpx.__dict__.pop("dates", None)
 """
 
 _switcher = json.loads((DOCS / "_static" / "switcher.json").read_text(encoding="utf-8"))

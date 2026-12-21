@@ -58,6 +58,23 @@ class Unit(StrEnum):
     CURRENCY_CODE = "currency_code"
     IDENTIFIER = "identifier"
     LABEL = "label"
+    UNDERLYING_PRICE = "underlying_price"
+    STRIKE = "strike"
+    VOLATILITY = "volatility"
+    YEAR_FRACTION = "year_fraction"
+    CONTRACT_MULTIPLIER = "contract_multiplier"
+    CONTINUOUS_RATE = "continuous_rate"
+    DELTA = "delta_per_underlying"
+    GAMMA = "gamma_per_underlying"
+    VEGA_PER_1 = "vega_per_1"
+    VEGA_PER_0_01 = "vega_per_0_01"
+    RHO_PER_1 = "rho_per_1"
+    RHO_PER_0_01 = "rho_per_0_01"
+    THETA_PER_YEAR = "theta_per_year"
+    THETA_PER_CALENDAR_DAY = "theta_per_calendar_day"
+    THETA_PER_TRADING_DAY = "theta_per_trading_day"
+    IMPLIED_VOLATILITY = "implied_volatility"
+    STATUS = "status"
 
 
 @dataclass(frozen=True)

@@ -111,6 +111,7 @@ def test_lazy_names_are_not_book_functions() -> None:
 
 def test_top_level_dir_stays_empty_until_risk_is_used() -> None:
     quantplex.__dict__.pop("risk", None)
+    quantplex.__dict__.pop("dates", None)
     assert _public(quantplex) == []
     assert not hasattr(quantplex, "sharpe_ratio")
     assert quantplex.risk.__name__ == "quantplex.risk"
