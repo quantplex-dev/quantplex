@@ -21,7 +21,7 @@ pip install quantplex
 
 QuantPlex requires Python 3.11 or later. The package declares no runtime dependencies. pandas and NumPy are not required to import it, or to import `quantplex.risk`.
 
-The read-only risk framework is the `risk` extra. Its calculations are not in this release ({ref}`conventions-layers`).
+The read-only risk framework is the `risk` extra. Table contracts live in `quantplex.risk.schema` and require that extra ({ref}`conventions-schema`). Exposure and other calculations are not in this release ({ref}`conventions-layers`).
 
 ```bash
 pip install "quantplex[risk]"
@@ -49,4 +49,4 @@ The `risk` extra is installed for the build so Sphinx can import the lazy risk s
 (installation-status)=
 ## This release
 
-0.0.2 is a placeholder. A fresh `import quantplex as qpx` lists no public names in `dir` until `qpx.risk` is used. The namespace imports, and it has no calculation functions. The conventional import above is the form these pages and the test suite use. See {ref}`conventions` for rules that are planned and not yet code, and {ref}`api` for what autodoc generates from the package.
+0.0.2 is a placeholder. A fresh `import quantplex as qpx` lists no public names in `dir` until `qpx.risk` is used. The namespace imports, and it has no book-core calculation functions. Schema contracts are documented in {ref}`conventions-schema`. The conventional import above is the form these pages and the test suite use. See {ref}`conventions` for rules that are planned and not yet code, and {ref}`api` for what autodoc generates from the package.
