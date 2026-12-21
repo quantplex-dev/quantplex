@@ -10,7 +10,7 @@ import quantplex as qpx
 
 quantplex 0.0.2 does not apply the book-core calculation rules on this page. There is no book-core function to apply them to. They are written down so the first working release has one place to point at, and so other pages can link here instead of repeating them.
 
-`import quantplex.risk` loads a namespace and does not import NumPy. Framework subpackages load on access. `quantplex.risk.schema` defines table contracts, identifier labels, and run records. Exposure, tracking, stress, and policy calculations are not in this release.
+`import quantplex.risk` loads a namespace and does not import NumPy. Framework subpackages load on access. `quantplex.risk.schema` defines table contracts, identifier labels, run records, and a factor-model bundle. `quantplex.risk.adapters` defines positions and factor-model protocols. Exposure, tracking, stress, and policy calculations are not in this release.
 
 (conventions-layers)=
 ## Two layers
@@ -58,7 +58,11 @@ The effect of filling or skipping a gap, measured with pandas and NumPy, is {ref
 
 `quantplex.risk.schema` holds the read-only table contracts. Importing it requires the `risk` extra.
 
-A `TableSpec` declares, for every column, the name, dtype, nullability, and an explicit unit. Units include a currency amount, a decimal return, shares, and a weight as a decimal fraction. Validation also checks index uniqueness and timezone. Errors name the column or the constraint.
+A `FactorModelBundle` holds exposures, factor returns, factor covariance, and specific risk. `specific_risk` is volatility, not variance. Covariance must be symmetric and positive semi-definite. Identifiers and factor names must align, and `specific_risk` is aligned to exposures by identifier. The bundle declares a return unit and a covariance annualisation factor in periods per year (`1` annual, `252` daily). Mixing declared decimal and percent units, or mixing horizons, raises. The library does not infer a unit from value magnitudes. `total_risk` and `decompose` report systematic plus specific variance and attach a `RunRecord` to the output tables. A plain holdings table must supply finite decimal weights; a magnitude above 5 is rejected as a percent-scale value.
+
+`quantplex.risk.adapters` defines the positions and factor-model protocols used by Phase 1 measurement, plus a vendor-neutral flat-file adapter.
+
+A `TableSpec` declares, for every column, the name, dtype, nullability, and an explicit unit. Units include a currency amount, a decimal return, a percent return, shares, a weight as a decimal fraction, a factor exposure, a decimal variance or volatility, and a percent variance or volatility. Validation also checks index uniqueness and timezone. Errors name the column or the constraint.
 
 `Positions` and `Constituents` are frozen. Construction copies the caller's frame and marks the stored copy read-only, including after the run record is attached. Access returns a fresh copy, so mutating the source frame or a returned frame does not change the contract.
 

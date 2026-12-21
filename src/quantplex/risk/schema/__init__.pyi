@@ -2,9 +2,12 @@
 
 from quantplex.risk.schema.constituents import CONSTITUENTS_SPEC as CONSTITUENTS_SPEC
 from quantplex.risk.schema.constituents import Constituents as Constituents
+from quantplex.risk.schema.errors import AlignmentError as AlignmentError
+from quantplex.risk.schema.errors import AnnualisationError as AnnualisationError
 from quantplex.risk.schema.errors import AsOfError as AsOfError
 from quantplex.risk.schema.errors import CheckDigitError as CheckDigitError
 from quantplex.risk.schema.errors import ColumnError as ColumnError
+from quantplex.risk.schema.errors import CovarianceError as CovarianceError
 from quantplex.risk.schema.errors import DtypeError as DtypeError
 from quantplex.risk.schema.errors import DuplicateIndexError as DuplicateIndexError
 from quantplex.risk.schema.errors import IdentifierError as IdentifierError
@@ -16,11 +19,22 @@ from quantplex.risk.schema.errors import MixedTimezoneError as MixedTimezoneErro
 from quantplex.risk.schema.errors import NaiveTimestampError as NaiveTimestampError
 from quantplex.risk.schema.errors import NullabilityError as NullabilityError
 from quantplex.risk.schema.errors import ProvenanceError as ProvenanceError
+from quantplex.risk.schema.errors import ReturnUnitError as ReturnUnitError
 from quantplex.risk.schema.errors import SchemaError as SchemaError
 from quantplex.risk.schema.errors import StaleRunRecordError as StaleRunRecordError
 from quantplex.risk.schema.errors import TimezoneError as TimezoneError
 from quantplex.risk.schema.errors import UnexpectedColumnError as UnexpectedColumnError
 from quantplex.risk.schema.errors import UnitError as UnitError
+from quantplex.risk.schema.factors import SPECIFIC_RISK_SPEC as SPECIFIC_RISK_SPEC
+from quantplex.risk.schema.factors import FactorModelBundle as FactorModelBundle
+from quantplex.risk.schema.factors import FactorRiskReport as FactorRiskReport
+from quantplex.risk.schema.factors import ReturnUnit as ReturnUnit
+from quantplex.risk.schema.factors import exposures_spec as exposures_spec
+from quantplex.risk.schema.factors import factor_covariance_spec as factor_covariance_spec
+from quantplex.risk.schema.factors import factor_returns_spec as factor_returns_spec
+from quantplex.risk.schema.factors import parse_annualisation_factor as parse_annualisation_factor
+from quantplex.risk.schema.factors import parse_return_unit as parse_return_unit
+from quantplex.risk.schema.factors import specific_risk_spec as specific_risk_spec
 from quantplex.risk.schema.ids import Identifier as Identifier
 from quantplex.risk.schema.ids import IdentifierKind as IdentifierKind
 from quantplex.risk.schema.ids import validate_identifier as validate_identifier
@@ -46,13 +60,19 @@ __all__ = [
     "CONSTITUENTS_SPEC",
     "POSITIONS_SPEC",
     "RUN_RECORD_ATTR",
+    "SPECIFIC_RISK_SPEC",
+    "AlignmentError",
+    "AnnualisationError",
     "AsOfError",
     "CheckDigitError",
     "ColumnError",
     "ColumnSpec",
     "Constituents",
+    "CovarianceError",
     "DtypeError",
     "DuplicateIndexError",
+    "FactorModelBundle",
+    "FactorRiskReport",
     "Identifier",
     "IdentifierError",
     "IdentifierKind",
@@ -65,6 +85,8 @@ __all__ = [
     "NullabilityError",
     "Positions",
     "ProvenanceError",
+    "ReturnUnit",
+    "ReturnUnitError",
     "RunRecord",
     "SchemaError",
     "StaleRunRecordError",
@@ -76,12 +98,18 @@ __all__ = [
     "attach_run_record",
     "check_on_missing",
     "column_sum",
+    "exposures_spec",
+    "factor_covariance_spec",
+    "factor_returns_spec",
     "hash_table",
     "list_from_series",
     "normalize_as_of",
+    "parse_annualisation_factor",
+    "parse_return_unit",
     "require_compatible_as_of",
     "require_utc_timestamp",
     "series_from_list",
+    "specific_risk_spec",
     "validate_identifier",
     "verify_run_record",
 ]

@@ -14,7 +14,9 @@ import quantplex as qpx
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples"
 PITFALL = EXAMPLES / "pitfalls" / "sharpe_missing_data.py"
+UNITS_PITFALL = EXAMPLES / "pitfalls" / "percent_vs_decimal_units.py"
 PAGE = ROOT / "docs" / "chapters" / "risk-adjusted-performance.md"
+UNITS_PAGE = ROOT / "docs" / "chapters" / "factor-model.md"
 
 
 def _eager_public_names() -> None:
@@ -26,13 +28,17 @@ def _eager_public_names() -> None:
     qpx.__dict__.pop("risk", None)
 
 
-def _load_sharpe():
-    spec = importlib.util.spec_from_file_location("sharpe_missing_data", PITFALL)
+def _load_example(path: Path, name: str):
+    spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load {PITFALL}")
+        raise RuntimeError(f"cannot load {path}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _load_sharpe():
+    return _load_example(PITFALL, "sharpe_missing_data")
 
 
 def _require_example_stack() -> None:
@@ -95,5 +101,37 @@ def test_pitfall_page_quotes_the_example() -> None:
         "exactly 0.0",
         "Sharpe ratio of 0.442",
         "2024-05-20",
+    ):
+        assert snippet in text, snippet
+
+
+def test_percent_vs_decimal_units_naive_result() -> None:
+    _require_example_stack()
+    results = _load_example(UNITS_PITFALL, "percent_vs_decimal_units").naive_results()
+    assert results["decimal_specific_variance"] == pytest.approx(0.04)
+    assert results["naive_percent_specific_variance"] == pytest.approx(400.0)
+    assert results["variance_ratio"] == pytest.approx(10_000.0)
+    assert results["volatility_ratio"] == pytest.approx(100.0)
+    assert results["decimal_total_variance"] == pytest.approx(0.08)
+    assert results["naive_mixed_variance"] == pytest.approx(400.04)
+    if results["risk_extra"]:
+        assert results["schema_caught_mismatch"]
+        assert "return unit" in str(results["schema_message"])
+
+
+def test_units_pitfall_page_quotes_the_example() -> None:
+    text = UNITS_PAGE.read_text(encoding="utf-8")
+    assert "(percent-vs-decimal-units)=" in text
+    for snippet in (
+        "decimal volatility of 0.20",
+        "20 percent",
+        "specific variance of 0.04",
+        "specific variance of 400",
+        "mixed variance is 400.04",
+        "10,000",
+        "volatility is wrong by 100",
+        "return unit must be decimal",
+        "does not infer a unit from that magnitude",
+        "examples/pitfalls/percent_vs_decimal_units.py",
     ):
         assert snippet in text, snippet

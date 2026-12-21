@@ -490,6 +490,8 @@ def _canonical_dtype(dtype: object) -> str:
         return "int64"
     if text in {"bool", "boolean"}:
         return "bool"
+    if text.startswith("datetime64"):
+        return "datetime"
     return text
 
 
@@ -538,6 +540,9 @@ def _canonical_value(value: object) -> dict[str, object]:
         return {"t": "str", "v": value}
     if isinstance(value, pd.Timestamp):
         return {"t": "timestamp", "v": value.isoformat()}
+    if type(value).__name__ == "datetime64":
+        stamp = pd.Timestamp(str(value))
+        return {"t": "timestamp", "v": stamp.isoformat()}
     return {"t": type(value).__name__, "v": str(value)}
 
 

@@ -11,7 +11,9 @@ This page lists the public names of the installed package. Sphinx writes the
 generated module page to ``api/_generated/`` when the docs are built.
 ``quantplex.risk`` is a namespace. Its framework subpackages are lazy. The
 generated module page lists them when the docs are built with the ``risk``
-extra installed. ``quantplex.risk.schema`` documents the table contracts.
+extra installed. ``quantplex.risk.schema`` documents the table contracts, including the
+factor-model bundle. ``quantplex.risk.adapters`` documents the Phase 1
+adapter protocols and the flat-file adapter.
 This release has no book-core calculation functions.
 
 .. autosummary::
@@ -44,5 +46,10 @@ Schema contracts exported by ``quantplex.risk.schema``:
    quantplex.risk.schema.list_from_series
    quantplex.risk.schema.column_sum
    quantplex.risk.schema.check_on_missing
+   quantplex.risk.schema.FactorModelBundle
+   quantplex.risk.schema.FactorRiskReport
+   quantplex.risk.adapters.FlatFileAdapter
+   quantplex.risk.adapters.PositionsAdapter
+   quantplex.risk.adapters.FactorModelAdapter
 
 The version constant is :ref:`quantplex-version`.
