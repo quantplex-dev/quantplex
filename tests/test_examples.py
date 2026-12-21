@@ -56,7 +56,13 @@ def test_examples_run() -> None:
     _eager_public_names()
     scripts = sorted(EXAMPLES.rglob("*.py"))
     assert scripts, "examples/ has no scripts"
+    from quantplex.risk._optional import risk_extra_installed
+
+    extra = risk_extra_installed()
+    _eager_public_names()
     for script in scripts:
+        if script.name == "unexplained_pnl_and_fx_quote.py" and not extra:
+            continue
         runpy.run_path(str(script), run_name="__main__")
 
 

@@ -15,7 +15,7 @@ from datetime import UTC, date, datetime
 
 import pandas as pd
 
-from quantplex.risk.tracking import pnl_attribution
+from quantplex.risk._optional import RiskExtraError, risk_extra_installed
 
 AS_OF = date(2026, 12, 18)
 TIMESTAMP = datetime(2026, 12, 18, 21, 0, tzinfo=UTC)
@@ -76,6 +76,8 @@ def _cashflows() -> pd.DataFrame:
 
 def pitfall_results() -> dict[str, float | str]:
     """Return the quoted unexplained-P&L and FX-direction figures."""
+    from quantplex.risk.tracking import pnl_attribution
+
     holdings = _holdings()
     prices = _prices()
     trades = _empty_trades()
@@ -120,6 +122,11 @@ def pitfall_results() -> dict[str, float | str]:
 
 
 def main() -> None:
+    if not risk_extra_installed():
+        raise RiskExtraError(
+            "examples/pitfalls/unexplained_pnl_and_fx_quote.py requires "
+            'quantplex[risk]. Install it with: pip install "quantplex[risk]".'
+        )
     results = pitfall_results()
     print(f"live P&L {results['live_pnl']}")
     print(f"target P&L {results['target_pnl']}")
