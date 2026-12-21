@@ -63,6 +63,7 @@ risk-dev = [
     "pytest-cov>=5.0",
     "ruff>=0.6",
     "mypy>=1.11",
+    "pyright>=1.1.390",
     "pandas-stubs>=2.2",
     "types-PyYAML>=6.0",
 ]
@@ -117,3 +118,9 @@ warn_redundant_casts = true
 disallow_untyped_defs = true
 check_untyped_defs = true
 strict_optional = true
+
+[tool.pyright]
+pythonVersion = "3.11"
+include = ["src"]
+typeCheckingMode = "strict"
+reportMissingTypeStubs = false
