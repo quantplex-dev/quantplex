@@ -24,7 +24,7 @@ The book core uses plain Python lists and floats. A missing observation is `None
 
 The risk framework uses pandas tables. Missing data follows an explicit `on_missing` policy. A gap is NaN or pandas `NA`, not `None`. The framework requires the `risk` extra: `pip install "quantplex[risk]"`. That extra's direct dependencies are NumPy, pandas, SciPy, PyYAML, arch, and statsmodels.
 
-Framework types live in their subpackages. A drawdown-limit type is planned for `quantplex.risk.policy`, not as a flat name on `quantplex.risk`. The flat names reserved for the book core are `simple_returns`, `log_returns`, `aggregate_returns`, `volatility`, `drawdown`, `max_drawdown`, `sharpe_ratio`, and `downside_deviation`. Those functions are not in this release. This page does not give their signatures.
+Framework types live in their subpackages. A drawdown-limit type is planned for `quantplex.risk.policy`, not as a flat name on `quantplex.risk`. The flat names reserved for the book core on `quantplex.risk` are `annualised_vol`, `downside_deviation`, `rolling_vol`, `sharpe_ratio`, `max_drawdown`, `recovery_date`, `longest_losing_streak`, and `tail_quantile`. `simple_returns` and `log_returns` belong to `quantplex.returns`, not `quantplex.risk`. Those functions are not in this release. This page does not give their signatures.
 
 The conventional import is `import quantplex as qpx`.
 :::

@@ -7,6 +7,8 @@ import math
 import runpy
 from pathlib import Path
 
+import pytest
+
 import quantplex as qpx
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,7 +35,22 @@ def _load_sharpe():
     return module
 
 
+def _require_example_stack() -> None:
+    """The pitfall script imports NumPy and pandas. A core-only install has neither."""
+    missing: list[str] = []
+    for name in ("numpy", "pandas"):
+        try:
+            found = importlib.util.find_spec(name) is not None
+        except (ImportError, ValueError):
+            found = False
+        if not found:
+            missing.append(name)
+    if missing:
+        pytest.skip("pitfall example needs " + " and ".join(missing))
+
+
 def test_examples_run() -> None:
+    _require_example_stack()
     _eager_public_names()
     scripts = sorted(EXAMPLES.rglob("*.py"))
     assert scripts, "examples/ has no scripts"
@@ -42,6 +59,7 @@ def test_examples_run() -> None:
 
 
 def test_sharpe_missing_data_naive_result() -> None:
+    _require_example_stack()
     _eager_public_names()
     results = _load_sharpe().naive_results()
     assert results["gap_day"] == "2024-05-20"

@@ -60,6 +60,19 @@ def _run_source(source: str, *, block_optional: bool) -> subprocess.CompletedPro
     )
 
 
+def test_book_core_names_are_the_eight_risk_functions() -> None:
+    assert BOOK_CORE_NAMES == (
+        "annualised_vol",
+        "downside_deviation",
+        "rolling_vol",
+        "sharpe_ratio",
+        "max_drawdown",
+        "recovery_date",
+        "longest_losing_streak",
+        "tail_quantile",
+    )
+
+
 def test_book_core_reserves_eight_flat_names() -> None:
     assert len(BOOK_CORE_NAMES) == 8
     assert len(set(BOOK_CORE_NAMES)) == 8
@@ -76,10 +89,16 @@ def test_book_core_reserves_eight_flat_names() -> None:
 def test_lazy_names_are_not_book_functions() -> None:
     import quantplex.risk as risk
 
+    extra = _optional.risk_extra_installed()
     for name in LAZY_SUBPACKAGES:
         assert name not in BOOK_CORE_NAMES
         assert name in risk.__all__
-        assert name in dir(risk)
+        if extra:
+            assert name in dir(risk)
+        else:
+            assert name not in dir(risk)
+    assert "RiskExtraError" in risk.__all__
+    assert risk.RiskExtraError is _optional.RiskExtraError
     for name in BOOK_CORE_NAMES:
         value = getattr(_basic, name, None)
         if value is None:
@@ -127,7 +146,7 @@ def test_missing_extra_names_the_install() -> None:
             f"""\
             import importlib
             import quantplex.risk as risk
-            from quantplex.risk._optional import RiskExtraError
+            from quantplex.risk import RiskExtraError
 
             names = ({names})
             for name in names:
@@ -146,6 +165,12 @@ def test_missing_extra_names_the_install() -> None:
                     assert "quantplex[risk]" in str(exc)
                 else:
                     raise SystemExit(f"import quantplex.risk.{{name}} succeeded")
+                try:
+                    exec(f"from quantplex.risk import {{name}}")
+                except RiskExtraError as exc:
+                    assert "quantplex[risk]" in str(exc)
+                else:
+                    raise SystemExit(f"from quantplex.risk import {{name}} succeeded")
             print("missing-extra")
             """
         ),
@@ -213,22 +238,63 @@ def test_implemented_book_function_is_not_replaced_by_a_module(
 ) -> None:
     import quantplex.risk as risk
 
-    def simple_returns(values: list[float]) -> list[float]:
+    def sharpe_ratio(values: list[float]) -> list[float]:
         return values
 
-    monkeypatch.setattr(_basic, "simple_returns", simple_returns, raising=False)
+    monkeypatch.setattr(_basic, "sharpe_ratio", sharpe_ratio, raising=False)
     reloaded = importlib.reload(risk)
     try:
-        assert reloaded.simple_returns is simple_returns
-        assert inspect.isfunction(reloaded.simple_returns)
-        assert not inspect.ismodule(reloaded.simple_returns)
-        assert "simple_returns" in reloaded.__all__
+        assert reloaded.sharpe_ratio is sharpe_ratio
+        assert inspect.isfunction(reloaded.sharpe_ratio)
+        assert not inspect.ismodule(reloaded.sharpe_ratio)
+        assert "sharpe_ratio" in reloaded.__all__
         assert "schema" in reloaded.__all__
     finally:
         monkeypatch.undo()
-        reloaded.__dict__.pop("simple_returns", None)
+        reloaded.__dict__.pop("sharpe_ratio", None)
         importlib.reload(reloaded)
-        reloaded.__dict__.pop("simple_returns", None)
+        reloaded.__dict__.pop("sharpe_ratio", None)
+
+
+def test_unimplemented_reserved_name_collision_fails_at_import(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import quantplex.risk as risk
+
+    reserved = (*BOOK_CORE_NAMES, "schema")
+    monkeypatch.setattr(_basic, "BOOK_CORE_NAMES", reserved)
+    try:
+        with pytest.raises(RuntimeError, match="schema"):
+            importlib.reload(risk)
+    finally:
+        monkeypatch.undo()
+        importlib.reload(risk)
+
+
+def test_help_works_without_the_risk_extra() -> None:
+    completed = _run_source(
+        textwrap.dedent(
+            """\
+            import pydoc
+            import quantplex.risk as risk
+            from quantplex.risk import RiskExtraError
+
+            text = pydoc.render_doc(risk)
+            assert "Risk namespace" in text, text
+            assert "standard library only" in text, text
+            try:
+                risk.schema
+            except RiskExtraError as exc:
+                assert "quantplex[risk]" in str(exc)
+            else:
+                raise SystemExit("schema loaded without the extra")
+            print("help-ok")
+            """
+        ),
+        block_optional=True,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert "help-ok" in completed.stdout
 
 
 def test_docs_autosummary_lists_lazy_subpackages() -> None:
@@ -250,4 +316,5 @@ def test_pyi_declares_every_lazy_name() -> None:
         assert f"{name}: ModuleType" in stub
     for name in BOOK_CORE_NAMES:
         assert name not in stub
+    assert "RiskExtraError" in stub
     assert "def __getattr__" not in stub

@@ -16,9 +16,10 @@ from types import ModuleType as _ModuleType
 from typing import TYPE_CHECKING as _TYPE_CHECKING
 from typing import Any as _Any
 
-from quantplex.risk import _basic
+from quantplex.risk import _basic, _optional
 from quantplex.risk._lazy import LAZY_SUBPACKAGES as _LAZY_SUBPACKAGES
 from quantplex.risk._lazy import load_subpackage as _load_subpackage
+from quantplex.risk._optional import RiskExtraError as RiskExtraError
 
 # The future import binds this name. Keep it out of ``dir``.
 del annotations
@@ -48,12 +49,13 @@ def _export_book_core() -> list[str]:
 
 
 _BOOK_EXPORTS = _export_book_core()
-_overlap = set(_BOOK_EXPORTS) & set(_LAZY_SUBPACKAGES)
+_overlap = set(_basic.BOOK_CORE_NAMES) & set(_LAZY_SUBPACKAGES)
 if _overlap:
     joined = ", ".join(sorted(_overlap))
     raise RuntimeError(f"book-core names collide with framework subpackages: {joined}")
 
 __all__ = [
+    "RiskExtraError",
     "adapters",
     "derivatives",
     "exposure",
@@ -78,5 +80,14 @@ def __getattr__(name: str) -> _ModuleType:
 
 
 def __dir__() -> list[str]:
-    """Include lazy subpackages in ``dir`` before they are imported."""
-    return sorted(set(__all__) | {name for name in globals() if name.startswith("__")})
+    """List public names that can be read without raising.
+
+    Lazy subpackages stay in ``__all__``. They are omitted from ``dir`` when
+    the ``risk`` extra cannot be imported, so ``help`` and ``inspect`` can
+    read the module without loading those subpackages. Attribute access still
+    raises ``RiskExtraError`` in that case.
+    """
+    names = set(__all__) | {name for name in globals() if name.startswith("__")}
+    if not _optional.risk_extra_installed():
+        names.difference_update(_LAZY_SUBPACKAGES)
+    return sorted(names)

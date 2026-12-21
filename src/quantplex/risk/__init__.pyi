@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from types import ModuleType
 
+from quantplex.risk._optional import RiskExtraError as RiskExtraError
+
 adapters: ModuleType
 derivatives: ModuleType
 exposure: ModuleType
@@ -18,6 +20,7 @@ stress: ModuleType
 tracking: ModuleType
 
 __all__ = [
+    "RiskExtraError",
     "adapters",
     "derivatives",
     "exposure",
