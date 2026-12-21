@@ -17,6 +17,7 @@ _optional.require_risk_extra("quantplex.risk.tracking")
 from quantplex.risk.tracking.errors import AlignmentError as AlignmentError
 from quantplex.risk.tracking.errors import AnnualisationError as AnnualisationError
 from quantplex.risk.tracking.errors import CurrencyError as CurrencyError
+from quantplex.risk.tracking.errors import DuplicateColumnError as DuplicateColumnError
 from quantplex.risk.tracking.errors import MissingFxRateError as MissingFxRateError
 from quantplex.risk.tracking.errors import ReconciliationError as ReconciliationError
 from quantplex.risk.tracking.errors import ReturnUnitError as ReturnUnitError
@@ -33,6 +34,7 @@ __all__ = [
     "AnnualisationError",
     "BookPnlReport",
     "CurrencyError",
+    "DuplicateColumnError",
     "MissingFxRateError",
     "PnlAttributionReport",
     "ReconciliationError",

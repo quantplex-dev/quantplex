@@ -120,6 +120,33 @@ def trades_frame(*, exec_price: float, reverse: bool = False):
     )
 
 
+def empty_cashflows_frame():
+    import pandas as pd
+
+    return pd.DataFrame(
+        {
+            "kind": pd.Series(dtype="string"),
+            "amount": pd.Series(dtype="float64"),
+            "currency": pd.Series(dtype="string"),
+            "fx_rate": pd.Series(dtype="float64"),
+        },
+        index=pd.Index([], name="cashflow_id", dtype="string"),
+    )
+
+
+def empty_holdings_frame():
+    import pandas as pd
+
+    return pd.DataFrame(
+        {
+            "identifier_kind": pd.Series(dtype="string"),
+            "quantity": pd.Series(dtype="float64"),
+            "currency": pd.Series(dtype="string"),
+        },
+        index=pd.Index([], name="identifier", dtype="string"),
+    )
+
+
 def cashflows_frame(*, fee: float, reverse: bool = False):
     import pandas as pd
 

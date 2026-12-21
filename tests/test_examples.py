@@ -14,7 +14,9 @@ import quantplex as qpx
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples"
 PITFALL = EXAMPLES / "pitfalls" / "sharpe_missing_data.py"
+TRACKING_PITFALL = EXAMPLES / "pitfalls" / "unexplained_pnl_and_fx_quote.py"
 PAGE = ROOT / "docs" / "chapters" / "risk-adjusted-performance.md"
+TRACKING_PAGE = ROOT / "docs" / "chapters" / "tracking.md"
 
 
 def _eager_public_names() -> None:
@@ -78,6 +80,45 @@ def test_sharpe_missing_data_naive_result() -> None:
     assert results["quantplex_public_names"] == []
     assert results["quantplex_version"] == qpx.__version__
     assert not hasattr(qpx, "sharpe_ratio")
+
+
+def _load_tracking_pitfall():
+    spec = importlib.util.spec_from_file_location("unexplained_pnl_and_fx_quote", TRACKING_PITFALL)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {TRACKING_PITFALL}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_unexplained_pnl_and_fx_quote_example() -> None:
+    from quantplex.risk._optional import risk_extra_installed
+
+    _require_example_stack()
+    if not risk_extra_installed():
+        pytest.skip("quantplex[risk] is not installed")
+    results = _load_tracking_pitfall().pitfall_results()
+    assert results["live_pnl"] == 140.0
+    assert results["target_pnl"] == 140.0
+    assert results["simulation_friction"] == 0.0
+    assert results["live_slippage"] == 0.0
+    assert results["ledger_pnl"] == 141.0
+    assert results["unexplained"] == 1.0
+    assert results["status"] == "unexplained"
+    assert results["correct_fx_value"] == 62.5
+    assert results["inverted_fx_value"] == 40.0
+
+
+def test_tracking_page_quotes_the_example() -> None:
+    text = TRACKING_PAGE.read_text(encoding="utf-8")
+    assert "(tracking-unexplained-pitfall)=" in text
+    for snippet in (
+        "live P&L 140",
+        "unexplained P&L is 1",
+        "EUR 50 at `base_per_local` 1.25 is 62.5 USD",
+        "inverted quote 0.80 would report 40 USD",
+    ):
+        assert snippet in text, snippet
 
 
 def test_pitfall_page_quotes_the_example() -> None:

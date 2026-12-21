@@ -34,6 +34,8 @@ from quantplex.risk.tracking.errors import (
     AlignmentError,
     AnnualisationError,
     CurrencyError,
+    DuplicateColumnError,
+    MissingFxRateError,
     ReturnUnitError,
     TrackingError,
 )
@@ -61,7 +63,7 @@ def require_finite_number(value: object, *, label: str) -> float:
     else:
         raise TypeError(f"{label} must be a real number")
     if not math.isfinite(number):
-        raise ValueError(f"{label} must be finite")
+        raise TrackingError(f"{label} must be finite")
     return number
 
 
@@ -69,7 +71,7 @@ def require_positive_number(value: object, *, label: str) -> float:
     """Return ``value`` as a finite number strictly greater than zero."""
     number = require_finite_number(value, label=label)
     if number <= 0.0:
-        raise ValueError(f"{label} must be positive")
+        raise TrackingError(f"{label} must be positive")
     return number
 
 
@@ -77,7 +79,7 @@ def require_non_negative_number(value: object, *, label: str) -> float:
     """Return ``value`` as a finite number greater than or equal to zero."""
     number = require_finite_number(value, label=label)
     if number < 0.0:
-        raise ValueError(f"{label} must be non-negative")
+        raise TrackingError(f"{label} must be non-negative")
     return number
 
 
@@ -213,6 +215,8 @@ def require_utc_index(index: pd.Index, *, label: str) -> pd.DatetimeIndex:
     if index.tz is None:
         raise AlignmentError(f"{label} index must be timezone-aware UTC")
     utc = index.tz_convert("UTC")
+    if hasattr(utc, "as_unit"):
+        utc = utc.as_unit("ns")
     if not bool(utc.is_unique):
         raise AlignmentError(f"{label} index labels must be unique")
     return utc
@@ -235,13 +239,59 @@ def stamp_units(frame: pd.DataFrame, units: Mapping[str, str]) -> pd.DataFrame:
 
 def hash_mapping(values: Mapping[str, object]) -> str:
     """Return a stable hash of a mapping by hashing a one-column table."""
-    normalised = {str(key): values[key] for key in values}
+    normalised = {str(key): _canonical_hash_value(values[key]) for key in values}
     keys = sorted(normalised)
     frame = pd.DataFrame(
-        {"value": [str(normalised[key]) for key in keys]},
+        {"value": [normalised[key] for key in keys]},
         index=pd.Index(keys, name="key"),
     )
     return hash_table(frame)
+
+
+def _canonical_hash_value(value: object) -> str:
+    if isinstance(value, bool):
+        return str(value)
+    if isinstance(value, numbers.Integral):
+        return repr(float(int(value)))
+    if isinstance(value, numbers.Real):
+        number = float(value)
+        if math.isnan(number):
+            return "nan"
+        return repr(0.0 if number == 0.0 else number)
+    return str(value)
+
+
+def require_unique_columns(frame: pd.DataFrame, *, table: str) -> None:
+    """Reject duplicate column labels."""
+    if not bool(frame.columns.is_unique):
+        raise DuplicateColumnError(table)
+
+
+def reject_float32(frame: pd.DataFrame, *, table: str) -> None:
+    """Reject float32 columns. Tracking tables use float64."""
+    for name, dtype in zip(frame.columns, frame.dtypes, strict=True):
+        if str(dtype) == "float32":
+            raise TrackingError(
+                f"table {table!r} column {name!r}: dtype must be float64, got float32"
+            )
+
+
+def require_fx_present(
+    value: object,
+    *,
+    currency: str,
+    base_currency: str,
+    label: str,
+    on_missing: Literal["raise", "propagate"],
+) -> float:
+    """Return an FX rate, raising :class:`MissingFxRateError` when a local rate is absent."""
+    if is_missing(value):
+        if on_missing == "raise":
+            if currency != base_currency:
+                raise MissingFxRateError(currency, base_currency=base_currency)
+            raise MissingDataError(label)
+        return float("nan")
+    return require_positive_number(value, label=label)
 
 
 def attach_output(
@@ -288,9 +338,10 @@ def require_parameters(parameters: object, *, conventions: str) -> dict[str, Any
     for key, value in items:
         if not isinstance(key, str):
             raise TrackingError("parameters keys must be strings")
+        if key == "conventions":
+            continue
         payload[key] = value
-    if "conventions" not in payload or payload["conventions"] is None:
-        payload["conventions"] = conventions
+    payload["conventions"] = conventions
     if "seed" not in payload or payload["seed"] is None:
         payload["seed"] = 0
     return payload

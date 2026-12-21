@@ -6,9 +6,11 @@ independently in base currency over the period:
 ``P&L_X = Σ_i [ q_{i,start} × (p_{i,end} − p_{i,start}) + Σ_trades q × (p_{i,end} − p_exec) ] + income − fees``
 
 Local prices, income, and fees translate into the base currency through
-caller-supplied FX rates. Start values use the start rate, end values use
-the end rate, and a trade uses the execution rate. A missing rate is never
-treated as 1:1. Same-currency amounts translate at ``1.0``.
+caller-supplied FX rates quoted as **base currency units per 1 unit of
+local currency** (``base_per_local``), so ``base_amount = local_amount ×
+fx_rate``. Start values use the start rate, end values use the end rate,
+and a trade uses the execution rate. A missing rate is never treated as
+1:1. Same-currency amounts translate at ``1.0``.
 
 The simulated book ``S`` is the target book executed under stated
 simulation assumptions: fill price, costs, and timing. Those assumptions
@@ -23,13 +25,18 @@ Three telescoping effects:
 * ``live_slippage`` (live-versus-simulation slippage and operational
   difference) = ``P&L_L − P&L_S``
 
-By construction ``P&L_T + (P&L_S − P&L_T) + (P&L_L − P&L_S) = P&L_L``.
+By construction ``P&L_T + (P&L_S − P&L_T) + (P&L_L − P&L_S) = P&L_L`` to
+floating-point precision.
 
 There is no plug term. Reconciliation compares that sum with live P&L
 computed independently from the ledger as ``NAV_end − NAV_start − net_flows``.
 Any difference is an explicit ``unexplained`` row with a declared
 tolerance and a status flag. The difference is never absorbed into an
 effect.
+
+Cross-book marks, FX rates, currencies, and target/simulated starting
+holdings are checked before the effects are formed. A mismatch raises
+unless ``allow_cross_book_mismatch`` is enabled and recorded.
 
 Tables align by identifier. Row position is never used.
 """
@@ -59,15 +66,22 @@ from quantplex.risk.tracking._common import (
     freeze_copy,
     hash_mapping,
     is_missing,
+    reject_float32,
     require_currency_code,
+    require_fx_present,
     require_numeric_cell,
     require_parameters,
-    require_positive_number,
     require_tolerance,
+    require_unique_columns,
     snapshot_label,
     stamp_units,
 )
-from quantplex.risk.tracking.errors import AlignmentError, CurrencyError, TrackingError
+from quantplex.risk.tracking.errors import (
+    AlignmentError,
+    CurrencyError,
+    ReconciliationError,
+    TrackingError,
+)
 
 HOLDINGS_SPEC = TableSpec(
     name="tracking_holdings",
@@ -121,13 +135,13 @@ CASHFLOWS_SPEC = TableSpec(
     index_name="cashflow_id",
 )
 
+BOOK_CASHFLOWS_LABEL = "__BOOK_CASHFLOWS__"
 _BOOK_UNITS = {
     "book": Unit.LABEL.value,
     "pnl": Unit.CURRENCY_AMOUNT.value,
     "base_currency": Unit.CURRENCY_CODE.value,
 }
 _DETAIL_UNITS = {
-    "identifier": Unit.IDENTIFIER.value,
     "currency": Unit.CURRENCY_CODE.value,
     "mark_pnl": Unit.CURRENCY_AMOUNT.value,
     "trade_pnl": Unit.CURRENCY_AMOUNT.value,
@@ -142,7 +156,9 @@ _EFFECT_UNITS = {
     "status": Unit.LABEL.value,
 }
 _REQUIRED_ASSUMPTIONS = ("fill_price", "costs", "timing")
+_LEDGER_KEYS = ("nav_start", "nav_end", "net_flows", "currency")
 _CONVENTIONS = "quantplex.risk.tracking.pnl.v1"
+_PRICE_FIELDS = ("currency", "price_start", "price_end", "fx_start", "fx_end")
 
 
 @dataclass(frozen=True, eq=False)
@@ -156,6 +172,10 @@ class BookPnlReport:
     _run: RunRecord
     _base_currency: str
     _on_missing: Literal["raise", "propagate"]
+    _holdings: pd.DataFrame
+    _prices: pd.DataFrame
+    _trades: pd.DataFrame
+    _cashflows: pd.DataFrame
 
     @property
     def book(self) -> str:
@@ -193,8 +213,16 @@ class BookPnlReport:
         return self._on_missing
 
     def verify(self) -> RunRecord:
-        """Check that the stored summary still matches its run record."""
-        return verify_run_record(self._summary, self._run)
+        """Check that stored tables still match their run records and scalars."""
+        record = verify_run_record(self._summary, self._run)
+        verify_run_record(self._detail)
+        table_pnl = _as_float(self._summary["pnl"].iloc[0], label="pnl")
+        if not _same_number(table_pnl, self._pnl):
+            raise TrackingError("stored book P&L does not match the summary table")
+        detail_sum = _detail_sum(self._detail)
+        if not _same_number(detail_sum, table_pnl):
+            raise TrackingError("detail P&L does not sum to the summary P&L")
+        return record
 
 
 @dataclass(frozen=True, eq=False)
@@ -214,6 +242,9 @@ class PnlAttributionReport:
     _run: RunRecord
     _base_currency: str
     _on_missing: Literal["raise", "propagate"]
+    _live_book: BookPnlReport
+    _target_book: BookPnlReport
+    _simulated_book: BookPnlReport
 
     @property
     def target_pnl(self) -> float:
@@ -252,7 +283,7 @@ class PnlAttributionReport:
 
     @property
     def status(self) -> str:
-        """``reconciled`` when ``|unexplained|`` is within tolerance, else ``unexplained``."""
+        """Reconciliation status read from the unexplained row."""
         return self._status
 
     @property
@@ -264,6 +295,21 @@ class PnlAttributionReport:
     def books(self) -> pd.DataFrame:
         """Defensive copy of the independent book P&L table."""
         return freeze_copy(self._books)
+
+    @property
+    def live_book(self) -> BookPnlReport:
+        """Independent live-book measurement."""
+        return self._live_book
+
+    @property
+    def target_book(self) -> BookPnlReport:
+        """Independent target-book measurement."""
+        return self._target_book
+
+    @property
+    def simulated_book(self) -> BookPnlReport:
+        """Independent simulated-book measurement."""
+        return self._simulated_book
 
     @property
     def run(self) -> RunRecord:
@@ -281,8 +327,27 @@ class PnlAttributionReport:
         return self._on_missing
 
     def verify(self) -> RunRecord:
-        """Check that the stored effects table still matches its run record."""
-        return verify_run_record(self._effects, self._run)
+        """Check that stored tables still match their run records and scalars."""
+        record = verify_run_record(self._effects, self._run)
+        verify_run_record(self._books)
+        self._live_book.verify()
+        self._target_book.verify()
+        self._simulated_book.verify()
+        checks = {
+            "target_pnl": self._target_pnl,
+            "simulation_friction": self._simulation_friction,
+            "live_slippage": self._live_slippage,
+            "live_pnl": self._live_pnl,
+            "ledger_pnl": self._ledger_pnl,
+            "unexplained": self._unexplained,
+        }
+        for name, stored in checks.items():
+            table_value = _as_float(self._effects.loc[name, "amount"], label=name)
+            if not _same_number(table_value, stored):
+                raise TrackingError(f"stored {name} does not match the effects table")
+        if str(self._effects.loc["unexplained", "status"]) != self._status:
+            raise TrackingError("stored status does not match the effects table")
+        return record
 
 
 def book_pnl(
@@ -299,6 +364,9 @@ def book_pnl(
     on_missing: str = "raise",
 ) -> BookPnlReport:
     """Compute independent base-currency P&L for one book.
+
+    FX rates are quoted as base currency units per 1 unit of local currency
+    (``base_per_local``), so ``base_amount = local_amount × fx_rate``.
 
     Parameters
     ----------
@@ -321,8 +389,7 @@ def book_pnl(
     timestamp :
         Caller-supplied timezone-aware UTC timestamp for the run record.
     parameters :
-        Optional run-record parameters. ``conventions`` and ``seed`` are
-        filled when omitted.
+        Optional run-record parameters. ``conventions`` is library-owned.
     on_missing :
         ``raise`` or ``propagate``.
     """
@@ -330,10 +397,14 @@ def book_pnl(
     book_label = _book_label(book)
     base = require_currency_code(base_currency, label="base_currency")
     as_of_norm = as_of_value(as_of)
-    holdings_table = _canonical_holdings(holdings, on_missing=policy)
-    prices_table = _canonical_prices(prices, on_missing=policy, base_currency=base)
-    trades_table = _canonical_trades(trades, on_missing=policy, base_currency=base)
-    cash_table = _canonical_cashflows(cashflows, on_missing=policy, base_currency=base)
+    holdings_table, prices_table, trades_table, cash_table = _prepare_book(
+        holdings,
+        prices,
+        trades,
+        cashflows,
+        on_missing=policy,
+        base_currency=base,
+    )
     detail, total = _compute_book_pnl(
         holdings_table,
         prices_table,
@@ -391,6 +462,10 @@ def book_pnl(
         _run=record,
         _base_currency=base,
         _on_missing=policy,
+        _holdings=holdings_table,
+        _prices=prices_table,
+        _trades=trades_table,
+        _cashflows=cash_table,
     )
 
 
@@ -416,6 +491,8 @@ def pnl_attribution(
     timestamp: object,
     parameters: Mapping[str, Any] | None = None,
     on_missing: str = "raise",
+    allow_cross_book_mismatch: object = False,
+    raise_on_unexplained: object = False,
 ) -> PnlAttributionReport:
     """Attribute live P&L into target, simulation-friction, and live-slippage effects.
 
@@ -424,8 +501,18 @@ def pnl_attribution(
     ``NAV_end − NAV_start − net_flows`` in the base currency. The
     ``unexplained`` row is ``ledger_pnl − live_pnl`` and is never absorbed
     into an effect.
+
+    FX rates are quoted as ``base_per_local``. Cross-book price, FX,
+    currency, and target/simulated starting-holding mismatches raise
+    :class:`AlignmentError` unless ``allow_cross_book_mismatch`` is true.
     """
     policy = check_on_missing(on_missing)
+    if not isinstance(allow_cross_book_mismatch, bool):
+        raise TypeError("allow_cross_book_mismatch must be a bool")
+    if not isinstance(raise_on_unexplained, bool):
+        raise TypeError("raise_on_unexplained must be a bool")
+    allow_mismatch = allow_cross_book_mismatch
+    raise_unexplained = raise_on_unexplained
     base = require_currency_code(base_currency, label="base_currency")
     declared_tolerance = require_tolerance(tolerance)
     assumptions = _simulation_assumptions(simulation_assumptions)
@@ -466,7 +553,40 @@ def pnl_attribution(
         parameters=parameters,
         on_missing=policy,
     )
-    ledger_pnl = _ledger_pnl(ledger, base_currency=base, on_missing=policy)
+    if not allow_mismatch:
+        live_tables = _prepare_book(
+            live_holdings,
+            live_prices,
+            live_trades,
+            live_cashflows,
+            on_missing=policy,
+            base_currency=base,
+        )
+        target_tables = _prepare_book(
+            target_holdings,
+            target_prices,
+            target_trades,
+            target_cashflows,
+            on_missing=policy,
+            base_currency=base,
+        )
+        simulated_tables = _prepare_book(
+            simulated_holdings,
+            simulated_prices,
+            simulated_trades,
+            simulated_cashflows,
+            on_missing=policy,
+            base_currency=base,
+        )
+        _require_cross_book_consistency(
+            live_tables[1],
+            target_tables[1],
+            simulated_tables[1],
+            target_tables[0],
+            simulated_tables[0],
+        )
+    ledger_values = _canonical_ledger(ledger, base_currency=base, on_missing=policy)
+    ledger_pnl = _ledger_pnl_from_values(ledger_values, on_missing=policy)
     target_pnl = target.pnl
     live_pnl = live.pnl
     simulated_pnl = simulated.pnl
@@ -474,7 +594,11 @@ def pnl_attribution(
     slippage = live_pnl - simulated_pnl
     telescoping = target_pnl + friction + slippage
     unexplained = ledger_pnl - live_pnl
-    status = "reconciled" if abs(unexplained) <= declared_tolerance else "unexplained"
+    status = _reconciliation_status(unexplained, declared_tolerance)
+    if raise_unexplained and status == "unexplained":
+        raise ReconciliationError(
+            "ledger P&L differs from live P&L by more than the declared tolerance"
+        )
     books = pd.DataFrame(
         {
             "book": ["live", "target", "simulated"],
@@ -537,15 +661,29 @@ def pnl_attribution(
             "as_of": snapshot_label(as_of_norm),
             "on_missing": policy,
             "simulation_assumptions": assumptions,
+            "allow_cross_book_mismatch": allow_mismatch,
+            "raise_on_unexplained": raise_unexplained,
             "annualisation_factor": None,
             "return_unit": None,
         }
     )
     input_hashes = {
-        "live": hash_table(live.summary),
-        "target": hash_table(target.summary),
-        "simulated": hash_table(simulated.summary),
-        "ledger": hash_mapping(dict(ledger)),
+        "live_holdings": live.run.input_hashes["holdings"],
+        "live_prices": live.run.input_hashes["prices"],
+        "live_trades": live.run.input_hashes["trades"],
+        "live_cashflows": live.run.input_hashes["cashflows"],
+        "live_record": live.run.record_hash,
+        "target_holdings": target.run.input_hashes["holdings"],
+        "target_prices": target.run.input_hashes["prices"],
+        "target_trades": target.run.input_hashes["trades"],
+        "target_cashflows": target.run.input_hashes["cashflows"],
+        "target_record": target.run.record_hash,
+        "simulated_holdings": simulated.run.input_hashes["holdings"],
+        "simulated_prices": simulated.run.input_hashes["prices"],
+        "simulated_trades": simulated.run.input_hashes["trades"],
+        "simulated_cashflows": simulated.run.input_hashes["cashflows"],
+        "simulated_record": simulated.run.record_hash,
+        "ledger": hash_mapping(ledger_values),
         "simulation_assumptions": hash_mapping(assumptions),
     }
     attached_books, _ = attach_output(
@@ -578,6 +716,9 @@ def pnl_attribution(
         _run=record,
         _base_currency=base,
         _on_missing=policy,
+        _live_book=live,
+        _target_book=target,
+        _simulated_book=simulated,
     )
 
 
@@ -606,10 +747,37 @@ def _simulation_assumptions(values: object) -> dict[str, str]:
     return cleaned
 
 
+def _prepare_book(
+    holdings: pd.DataFrame,
+    prices: pd.DataFrame,
+    trades: pd.DataFrame,
+    cashflows: pd.DataFrame,
+    *,
+    on_missing: Literal["raise", "propagate"],
+    base_currency: str,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    return (
+        _canonical_holdings(holdings, on_missing=on_missing),
+        _canonical_prices(prices, on_missing=on_missing, base_currency=base_currency),
+        _canonical_trades(trades, on_missing=on_missing, base_currency=base_currency),
+        _canonical_cashflows(cashflows, on_missing=on_missing, base_currency=base_currency),
+    )
+
+
+def _guard_table(table: object, *, name: str) -> pd.DataFrame:
+    if not isinstance(table, pd.DataFrame):
+        raise TrackingError(f"{name} must be a pandas DataFrame")
+    require_unique_columns(table, table=name)
+    reject_float32(table, table=name)
+    return table
+
+
 def _canonical_holdings(
     table: pd.DataFrame, *, on_missing: Literal["raise", "propagate"]
 ) -> pd.DataFrame:
-    frozen = copy_frame(HOLDINGS_SPEC.validate(table, on_missing=on_missing))
+    frozen = copy_frame(
+        HOLDINGS_SPEC.validate(_guard_table(table, name="holdings"), on_missing=on_missing)
+    )
     labels = [
         canonical_identifier(identifier, kind)
         for identifier, kind in zip(frozen.index, frozen["identifier_kind"], strict=True)
@@ -626,7 +794,9 @@ def _canonical_prices(
     on_missing: Literal["raise", "propagate"],
     base_currency: str,
 ) -> pd.DataFrame:
-    frozen = copy_frame(PRICES_SPEC.validate(table, on_missing=on_missing))
+    frozen = copy_frame(
+        PRICES_SPEC.validate(_guard_table(table, name="prices"), on_missing=on_missing)
+    )
     labels = [
         canonical_identifier(identifier, kind)
         for identifier, kind in zip(frozen.index, frozen["identifier_kind"], strict=True)
@@ -670,7 +840,9 @@ def _canonical_trades(
     on_missing: Literal["raise", "propagate"],
     base_currency: str,
 ) -> pd.DataFrame:
-    frozen = copy_frame(TRADES_SPEC.validate(table, on_missing=on_missing))
+    frozen = copy_frame(
+        TRADES_SPEC.validate(_guard_table(table, name="trades"), on_missing=on_missing)
+    )
     identifiers: list[str] = []
     for identifier, kind in zip(frozen["identifier"], frozen["identifier_kind"], strict=True):
         identifiers.append(canonical_identifier(identifier, kind))
@@ -702,7 +874,9 @@ def _canonical_cashflows(
     on_missing: Literal["raise", "propagate"],
     base_currency: str,
 ) -> pd.DataFrame:
-    frozen = copy_frame(CASHFLOWS_SPEC.validate(table, on_missing=on_missing))
+    frozen = copy_frame(
+        CASHFLOWS_SPEC.validate(_guard_table(table, name="cashflows"), on_missing=on_missing)
+    )
     for cashflow_id, kind, amount_value, currency_value, fx_rate in zip(
         frozen.index.tolist(),
         frozen["kind"].tolist(),
@@ -734,7 +908,7 @@ def _check_price(value: object, *, label: str, on_missing: Literal["raise", "pro
     if is_missing(number):
         return number
     if number <= 0.0:
-        raise ValueError(f"{label} must be positive")
+        raise TrackingError(f"{label} must be positive")
     return number
 
 
@@ -746,10 +920,15 @@ def _check_fx(
     label: str,
     on_missing: Literal["raise", "propagate"],
 ) -> float:
-    number = require_numeric_cell(value, label=label, on_missing=on_missing)
-    if is_missing(number):
-        return number
-    rate = require_positive_number(number, label=label)
+    rate = require_fx_present(
+        value,
+        currency=currency,
+        base_currency=base_currency,
+        label=label,
+        on_missing=on_missing,
+    )
+    if is_missing(rate):
+        return rate
     if currency == base_currency and rate != 1.0:
         raise CurrencyError(f"{label} must be 1.0 when currency equals the base currency")
     return rate
@@ -818,12 +997,13 @@ def _compute_book_pnl(
             }
         )
     rows: list[dict[str, object]] = []
-    missing_total = False
-    total = 0.0
+    missing_security = False
+    security_total = 0.0
     for identifier in identifiers:
         price_row = price_lookup[identifier]
         currency = require_currency_code(price_row["currency"], label="currency")
-        if identifier in holding_lookup:
+        started = identifier in holding_lookup
+        if started:
             holding = holding_lookup[identifier]
             holding_currency = require_currency_code(holding["currency"], label="currency")
             if holding_currency != currency:
@@ -834,21 +1014,28 @@ def _compute_book_pnl(
             quantity = require_numeric_cell(
                 holding["quantity"], label=f"quantity[{identifier}]", on_missing=on_missing
             )
+            price_start = require_numeric_cell(
+                price_row["price_start"], label=f"price_start[{identifier}]", on_missing=on_missing
+            )
+            fx_start = require_numeric_cell(
+                price_row["fx_start"], label=f"fx_start[{identifier}]", on_missing=on_missing
+            )
+            price_end = require_numeric_cell(
+                price_row["price_end"], label=f"price_end[{identifier}]", on_missing=on_missing
+            )
+            fx_end = require_numeric_cell(
+                price_row["fx_end"], label=f"fx_end[{identifier}]", on_missing=on_missing
+            )
+            mark = _translated_mark(quantity, price_start, price_end, fx_start, fx_end)
         else:
             quantity = 0.0
-        price_start = require_numeric_cell(
-            price_row["price_start"], label=f"price_start[{identifier}]", on_missing=on_missing
-        )
-        price_end = require_numeric_cell(
-            price_row["price_end"], label=f"price_end[{identifier}]", on_missing=on_missing
-        )
-        fx_start = require_numeric_cell(
-            price_row["fx_start"], label=f"fx_start[{identifier}]", on_missing=on_missing
-        )
-        fx_end = require_numeric_cell(
-            price_row["fx_end"], label=f"fx_end[{identifier}]", on_missing=on_missing
-        )
-        mark = _translated_mark(quantity, price_start, price_end, fx_start, fx_end)
+            price_end = require_numeric_cell(
+                price_row["price_end"], label=f"price_end[{identifier}]", on_missing=on_missing
+            )
+            fx_end = require_numeric_cell(
+                price_row["fx_end"], label=f"fx_end[{identifier}]", on_missing=on_missing
+            )
+            mark = 0.0 if not is_missing(quantity) else float("nan")
         trade_pnl = 0.0
         for trade in trade_lookup[identifier]:
             trade_id = trade["trade_id"]
@@ -873,11 +1060,11 @@ def _compute_book_pnl(
                 break
             trade_pnl += contribution
         if is_missing(mark) or is_missing(trade_pnl):
-            missing_total = True
+            missing_security = True
             pnl = float("nan")
         else:
             pnl = mark + trade_pnl
-            total += pnl
+            security_total += pnl
         rows.append(
             {
                 "identifier": identifier,
@@ -891,6 +1078,7 @@ def _compute_book_pnl(
         )
     income = 0.0
     fees = 0.0
+    missing_cash = False
     for cashflow_id, kind, amount_value, fx_value in zip(
         cashflows.index.tolist(),
         cashflows["kind"].tolist(),
@@ -905,27 +1093,33 @@ def _compute_book_pnl(
             fx_value, label=f"fx_rate[{cashflow_id}]", on_missing=on_missing
         )
         if is_missing(amount) or is_missing(fx_rate):
-            missing_total = True
+            missing_cash = True
             continue
         translated = amount * fx_rate
         if kind == "income":
             income += translated
         else:
             fees += translated
+    if len(cashflows) > 0:
+        cash_pnl = float("nan") if missing_cash else income - fees
+        rows.append(
+            {
+                "identifier": BOOK_CASHFLOWS_LABEL,
+                "currency": base_currency,
+                "mark_pnl": 0.0,
+                "trade_pnl": 0.0,
+                "income": float("nan") if missing_cash else income,
+                "fees": float("nan") if missing_cash else fees,
+                "pnl": cash_pnl,
+            }
+        )
+    missing_total = missing_security or missing_cash
     if missing_total:
         if on_missing == "raise":
             raise MissingDataError("pnl")
         total = float("nan")
     else:
-        total = total + income - fees
-    if rows:
-        rows[0]["income"] = income if not missing_total else float("nan")
-        rows[0]["fees"] = fees if not missing_total else float("nan")
-        if not missing_total:
-            first_pnl = rows[0]["pnl"]
-            if isinstance(first_pnl, bool) or not isinstance(first_pnl, (int, float)):
-                raise TrackingError("identifier P&L must be numeric")
-            rows[0]["pnl"] = float(first_pnl) + income - fees
+        total = security_total + income - fees
     detail = pd.DataFrame(rows)
     if detail.empty:
         detail = pd.DataFrame(
@@ -936,7 +1130,6 @@ def _compute_book_pnl(
         detail = detail.set_index("identifier")
         detail.index.name = "identifier"
         detail = detail.sort_index()
-    _ = base_currency
     return detail, total
 
 
@@ -964,28 +1157,172 @@ def _translated_trade(
     return quantity * (price_end * fx_end - exec_price * fx_exec)
 
 
-def _ledger_pnl(
+def _canonical_ledger(
     ledger: object,
     *,
     base_currency: str,
     on_missing: Literal["raise", "propagate"],
-) -> float:
+) -> dict[str, object]:
     if not isinstance(ledger, Mapping):
         raise TypeError("ledger must be a mapping")
     mapping = cast(Mapping[object, object], ledger)
-    required = ("nav_start", "nav_end", "net_flows", "currency")
-    missing = [key for key in required if key not in mapping]
+    extra = [str(key) for key in mapping if str(key) not in _LEDGER_KEYS]
+    if extra:
+        joined = ", ".join(sorted(extra))
+        raise TrackingError(f"unknown ledger keys: {joined}")
+    missing = [key for key in _LEDGER_KEYS if key not in mapping]
     if missing:
         joined = ", ".join(missing)
         raise TrackingError(f"ledger must include {joined}")
     currency = require_currency_code(mapping["currency"], label="ledger currency")
     if currency != base_currency:
         raise CurrencyError("ledger currency must equal the base currency")
-    nav_start = require_numeric_cell(mapping["nav_start"], label="nav_start", on_missing=on_missing)
-    nav_end = require_numeric_cell(mapping["nav_end"], label="nav_end", on_missing=on_missing)
-    net_flows = require_numeric_cell(mapping["net_flows"], label="net_flows", on_missing=on_missing)
+    return {
+        "nav_start": require_numeric_cell(
+            mapping["nav_start"], label="nav_start", on_missing=on_missing
+        ),
+        "nav_end": require_numeric_cell(mapping["nav_end"], label="nav_end", on_missing=on_missing),
+        "net_flows": require_numeric_cell(
+            mapping["net_flows"], label="net_flows", on_missing=on_missing
+        ),
+        "currency": currency,
+    }
+
+
+def _ledger_pnl_from_values(
+    values: Mapping[str, object],
+    *,
+    on_missing: Literal["raise", "propagate"],
+) -> float:
+    nav_start = values["nav_start"]
+    nav_end = values["nav_end"]
+    net_flows = values["net_flows"]
     if any(is_missing(value) for value in (nav_start, nav_end, net_flows)):
         if on_missing == "raise":
             raise MissingDataError("ledger")
         return float("nan")
-    return nav_end - nav_start - net_flows
+    return (
+        _as_float(nav_end, label="nav_end")
+        - _as_float(nav_start, label="nav_start")
+        - _as_float(net_flows, label="net_flows")
+    )
+
+
+def _reconciliation_status(unexplained: float, tolerance: float) -> str:
+    if is_missing(unexplained):
+        return "missing"
+    if abs(unexplained) <= tolerance:
+        return "reconciled"
+    return "unexplained"
+
+
+def _require_cross_book_consistency(
+    live_prices: pd.DataFrame,
+    target_prices: pd.DataFrame,
+    simulated_prices: pd.DataFrame,
+    target_holdings: pd.DataFrame,
+    simulated_holdings: pd.DataFrame,
+) -> None:
+    _require_matching_holdings(target_holdings, simulated_holdings)
+    books = {
+        "live": _price_lookup(live_prices),
+        "target": _price_lookup(target_prices),
+        "simulated": _price_lookup(simulated_prices),
+    }
+    identifiers = sorted(set(books["live"]) | set(books["target"]) | set(books["simulated"]))
+    for identifier in identifiers:
+        present = {name: rows[identifier] for name, rows in books.items() if identifier in rows}
+        if len(present) < 2:
+            continue
+        names = list(present)
+        reference = present[names[0]]
+        for name in names[1:]:
+            other = present[name]
+            for field in _PRICE_FIELDS:
+                left = reference[field]
+                right = other[field]
+                if field == "currency":
+                    if str(left) != str(right):
+                        raise AlignmentError(
+                            f"cross-book currency mismatch for {identifier}: "
+                            f"{names[0]}={left!r}, {name}={right!r}"
+                        )
+                    continue
+                if is_missing(left) and is_missing(right):
+                    continue
+                if (
+                    is_missing(left)
+                    or is_missing(right)
+                    or _as_float(left, label=field) != _as_float(right, label=field)
+                ):
+                    raise AlignmentError(
+                        f"cross-book {field} mismatch for {identifier}: "
+                        f"{names[0]}={left!r}, {name}={right!r}"
+                    )
+
+
+def _price_lookup(frame: pd.DataFrame) -> dict[str, dict[str, object]]:
+    lookup: dict[str, dict[str, object]] = {}
+    for identifier, currency, price_start, price_end, fx_start, fx_end in zip(
+        frame.index.tolist(),
+        frame["currency"].tolist(),
+        frame["price_start"].tolist(),
+        frame["price_end"].tolist(),
+        frame["fx_start"].tolist(),
+        frame["fx_end"].tolist(),
+        strict=True,
+    ):
+        lookup[str(identifier)] = {
+            "currency": currency,
+            "price_start": price_start,
+            "price_end": price_end,
+            "fx_start": fx_start,
+            "fx_end": fx_end,
+        }
+    return lookup
+
+
+def _require_matching_holdings(target: pd.DataFrame, simulated: pd.DataFrame) -> None:
+    target_ids = [str(label) for label in target.index.tolist()]
+    simulated_ids = [str(label) for label in simulated.index.tolist()]
+    if target_ids != simulated_ids:
+        raise AlignmentError(
+            "simulated and target starting holdings must share the same identifiers"
+        )
+    for identifier, target_qty, simulated_qty in zip(
+        target_ids,
+        target["quantity"].tolist(),
+        simulated["quantity"].tolist(),
+        strict=True,
+    ):
+        if is_missing(target_qty) and is_missing(simulated_qty):
+            continue
+        if (
+            is_missing(target_qty)
+            or is_missing(simulated_qty)
+            or float(target_qty) != float(simulated_qty)
+        ):
+            raise AlignmentError(
+                f"simulated and target starting quantity mismatch for {identifier}"
+            )
+
+
+def _detail_sum(detail: pd.DataFrame) -> float:
+    values = [_as_float(value, label="pnl") for value in detail["pnl"].tolist()]
+    if any(is_missing(value) for value in values):
+        return float("nan")
+    return float(sum(values))
+
+
+def _as_float(value: object, *, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TrackingError(f"{label} must be numeric")
+    return float(value)
+
+
+def _same_number(left: float, right: float) -> bool:
+    if is_missing(left) and is_missing(right):
+        return True
+    if is_missing(left) or is_missing(right):
+        return False
+    return left == right

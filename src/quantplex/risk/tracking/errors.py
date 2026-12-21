@@ -13,6 +13,14 @@ class AlignmentError(TrackingError):
     """Series or tables could not be aligned by identifier or UTC timestamp."""
 
 
+class DuplicateColumnError(TrackingError):
+    """An input table has duplicate column labels."""
+
+    def __init__(self, table: str) -> None:
+        self.table = table
+        super().__init__(f"table {table!r}: duplicate column names")
+
+
 class CurrencyError(TrackingError):
     """A currency code, FX rate, or local-versus-base translation was invalid."""
 

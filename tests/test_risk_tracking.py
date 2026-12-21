@@ -20,6 +20,8 @@ from tracking_fixtures import (
     TARGET_PNL,
     TOLERANCE,
     cashflows_frame,
+    empty_cashflows_frame,
+    empty_holdings_frame,
     empty_trades_frame,
     holdings_frame,
     ledger_mapping,
@@ -120,7 +122,7 @@ def test_three_effects_telescope_and_unexplained_is_zero() -> None:
     assert report.simulation_friction == pytest.approx(SIMULATION_FRICTION)
     assert report.live_slippage == pytest.approx(LIVE_SLIPPAGE)
     telescoping = report.target_pnl + report.simulation_friction + report.live_slippage
-    assert telescoping == pytest.approx(LIVE_PNL)
+    assert abs(telescoping - LIVE_PNL) <= 1e-12 * max(1.0, abs(LIVE_PNL))
     assert report.live_pnl == pytest.approx(LIVE_PNL)
     assert report.ledger_pnl == pytest.approx(LEDGER_PNL)
     assert report.unexplained == pytest.approx(0.0)
@@ -178,7 +180,7 @@ def test_fx_translation_is_explicit() -> None:
     tracking = _tracking()
     prices = prices_frame()
     prices.loc[:, "fx_end"] = [1.0, float("nan")]
-    with pytest.raises(Exception, match="fx_end"):
+    with pytest.raises(tracking.MissingFxRateError):
         tracking.book_pnl(
             holdings_frame(),
             prices,
@@ -216,9 +218,9 @@ def test_numeric_inputs_reject_bool_nan_inf_and_strings() -> None:
     tracking = _tracking()
     with pytest.raises(TypeError, match="tolerance"):
         _attribution(tolerance=True)
-    with pytest.raises(ValueError, match="tolerance"):
+    with pytest.raises(tracking.TrackingError, match="tolerance"):
         _attribution(tolerance=float("nan"))
-    with pytest.raises(ValueError, match="tolerance"):
+    with pytest.raises(tracking.TrackingError, match="tolerance"):
         _attribution(tolerance=float("inf"))
     with pytest.raises(TypeError, match="tolerance"):
         _attribution(tolerance="0.1")
@@ -334,8 +336,11 @@ def test_local_returns_translate_with_fx() -> None:
         ddof=1,
     )
     assert report.live_target == pytest.approx(expected)
-    with pytest.raises(Exception, match="fx_start"):
-        _te(currency_basis="local", return_currency="EUR")
+    tracking = _tracking()
+    missing_fx = local_returns_frame()
+    missing_fx.loc[missing_fx.index[0], "fx_end"] = float("nan")
+    with pytest.raises(tracking.MissingFxRateError):
+        _te(returns=missing_fx, currency_basis="local", return_currency="EUR")
     with pytest.raises(Exception, match="base"):
         _te(currency_basis="base", return_currency="EUR")
 
@@ -385,3 +390,285 @@ def test_tracking_public_names_stay_read_only() -> None:
     )
     for name in source_names:
         assert name in tracking.__all__
+
+
+def test_cross_book_price_fx_and_holdings_mismatches_raise() -> None:
+    tracking = _tracking()
+    live_prices = prices_frame()
+    live_prices.loc[live_prices.index[0], "price_end"] = 111.0
+    with pytest.raises(tracking.AlignmentError, match="price_end"):
+        _attribution(live_prices=live_prices)
+    target_prices = prices_frame()
+    target_prices.loc[target_prices.index[1], "fx_end"] = 1.30
+    with pytest.raises(tracking.AlignmentError, match="fx_end"):
+        _attribution(target_prices=target_prices)
+    simulated_holdings = holdings_frame()
+    simulated_holdings.loc[simulated_holdings.index[0], "quantity"] = 9.0
+    with pytest.raises(tracking.AlignmentError, match="quantity"):
+        _attribution(simulated_holdings=simulated_holdings)
+    shuffled_live = prices_frame(reverse=True)
+    shuffled_live.loc[shuffled_live.index[0], "price_end"] = 111.0
+    with pytest.raises(tracking.AlignmentError, match="price_end"):
+        _attribution(live_prices=shuffled_live)
+    allowed = _attribution(live_prices=live_prices, allow_cross_book_mismatch=True)
+    assert allowed.run.parameters["allow_cross_book_mismatch"] is True
+
+
+def test_record_hash_changes_when_raw_inputs_change_with_same_pnl() -> None:
+    common = {
+        "live_trades": empty_trades_frame(),
+        "target_trades": empty_trades_frame(),
+        "simulated_trades": empty_trades_frame(),
+        "live_cashflows": cashflows_frame(fee=3.0),
+        "target_cashflows": cashflows_frame(fee=3.0),
+        "simulated_cashflows": cashflows_frame(fee=3.0),
+        "ledger": ledger_mapping(nav_end=1140.0),
+    }
+    first = _attribution(**common)
+    holdings = holdings_frame()
+    prices = prices_frame()
+    holdings.loc[holdings.index[0], "quantity"] = 5.0
+    prices.loc[prices.index[0], "price_end"] = 120.0
+    second = _attribution(
+        live_holdings=holdings,
+        live_prices=prices,
+        target_holdings=holdings,
+        target_prices=prices,
+        simulated_holdings=holdings,
+        simulated_prices=prices,
+        **common,
+    )
+    assert first.live_pnl == pytest.approx(140.0)
+    assert second.live_pnl == pytest.approx(first.live_pnl)
+    assert second.run.record_hash != first.run.record_hash
+    assert "live_holdings" in second.run.input_hashes
+    assert second.live_book.pnl == pytest.approx(first.live_pnl)
+
+
+def test_detail_keeps_cashflows_off_security_rows() -> None:
+    tracking = _tracking()
+    report = tracking.book_pnl(
+        holdings_frame(),
+        prices_frame(),
+        empty_trades_frame(),
+        cashflows_frame(fee=3.0),
+        book="target",
+        base_currency=BASE_CURRENCY,
+        as_of=AS_OF,
+        timestamp=TIMESTAMP,
+    )
+    detail = report.detail
+    securities = detail.drop(index="__BOOK_CASHFLOWS__")
+    assert list(securities["income"]) == [0.0, 0.0]
+    assert list(securities["fees"]) == [0.0, 0.0]
+    assert float(detail.loc["__BOOK_CASHFLOWS__", "income"]) == pytest.approx(8.0)
+    assert float(detail.loc["__BOOK_CASHFLOWS__", "fees"]) == pytest.approx(3.0)
+    assert float(detail["pnl"].sum()) == pytest.approx(report.pnl)
+    cash_only = tracking.book_pnl(
+        empty_holdings_frame(),
+        prices_frame(),
+        empty_trades_frame(),
+        cashflows_frame(fee=3.0),
+        book="target",
+        base_currency=BASE_CURRENCY,
+        as_of=AS_OF,
+        timestamp=TIMESTAMP,
+    )
+    assert list(cash_only.detail.index) == ["__BOOK_CASHFLOWS__"]
+    assert float(cash_only.detail["pnl"].sum()) == pytest.approx(cash_only.pnl)
+    assert cash_only.pnl == pytest.approx(5.0)
+
+
+def test_nan_security_does_not_overwrite_cashflows() -> None:
+    pd = pytest.importorskip("pandas")
+    tracking = _tracking()
+    prices = prices_frame()
+    prices.loc[prices.index[0], "price_end"] = pd.NA
+    report = tracking.book_pnl(
+        holdings_frame(),
+        prices,
+        empty_trades_frame(),
+        cashflows_frame(fee=3.0),
+        book="target",
+        base_currency=BASE_CURRENCY,
+        as_of=AS_OF,
+        timestamp=TIMESTAMP,
+        on_missing="propagate",
+    )
+    assert pd.isna(report.pnl)
+    assert float(report.detail.loc["__BOOK_CASHFLOWS__", "income"]) == pytest.approx(8.0)
+    assert float(report.detail.loc["__BOOK_CASHFLOWS__", "fees"]) == pytest.approx(3.0)
+
+
+def test_percent_unit_metadata_on_summary() -> None:
+    from quantplex.risk.schema.tables import UNIT_ATTR
+
+    decimal = _te()
+    percent = _te(returns=returns_frame(unit="percent"), return_unit="percent")
+    assert decimal.summary.attrs[UNIT_ATTR]["tracking_error"] == "decimal_return"
+    assert percent.summary.attrs[UNIT_ATTR]["tracking_error"] == "percent_return"
+    assert decimal.active_returns.attrs[UNIT_ATTR]["live_minus_target"] == "decimal_return"
+
+
+def test_raise_on_unexplained_and_missing_status() -> None:
+    pd = pytest.importorskip("pandas")
+    tracking = _tracking()
+    with pytest.raises(tracking.ReconciliationError):
+        _attribution(ledger=ledger_mapping(nav_end=1141.5), raise_on_unexplained=True)
+    ledger = ledger_mapping()
+    ledger["nav_end"] = pd.NA
+    report = _attribution(ledger=ledger, on_missing="propagate")
+    assert pd.isna(report.unexplained)
+    assert report.status == "missing"
+
+
+def test_trade_only_name_ignores_missing_start_mark() -> None:
+    pd = pytest.importorskip("pandas")
+    tracking = _tracking()
+    prices = prices_frame()
+    prices.loc[prices.index[0], "price_start"] = pd.NA
+    prices.loc[prices.index[0], "fx_start"] = pd.NA
+    holdings = holdings_frame().drop(index=holdings_frame().index[0])
+    report = tracking.book_pnl(
+        holdings,
+        prices,
+        trades_frame(exec_price=109.0),
+        empty_cashflows_frame(),
+        book="live",
+        base_currency=BASE_CURRENCY,
+        as_of=AS_OF,
+        timestamp=TIMESTAMP,
+        on_missing="propagate",
+    )
+    traded = report.detail.loc[holdings_frame().index[0]]
+    assert float(traded["mark_pnl"]) == pytest.approx(0.0)
+    assert float(traded["trade_pnl"]) == pytest.approx(2.0)
+
+
+def test_short_empty_union_and_tracking_edge_cases() -> None:
+    pd = pytest.importorskip("pandas")
+    tracking = _tracking()
+    holdings = holdings_frame()
+    holdings.loc[holdings.index[0], "quantity"] = -10.0
+    short = tracking.book_pnl(
+        holdings,
+        prices_frame(),
+        empty_trades_frame(),
+        empty_cashflows_frame(),
+        book="target",
+        base_currency=BASE_CURRENCY,
+        as_of=AS_OF,
+        timestamp=TIMESTAMP,
+    )
+    assert short.pnl == pytest.approx(-100.0 + 35.0)
+    empty = tracking.book_pnl(
+        empty_holdings_frame(),
+        prices_frame(),
+        empty_trades_frame(),
+        empty_cashflows_frame(),
+        book="target",
+        base_currency=BASE_CURRENCY,
+        as_of=AS_OF,
+        timestamp=TIMESTAMP,
+    )
+    assert empty.pnl == pytest.approx(0.0)
+    live_holdings = holdings_frame()
+    target_holdings = holdings_frame().iloc[:1]
+    simulated_holdings = holdings_frame().iloc[:1]
+    union = _attribution(
+        live_holdings=live_holdings,
+        target_holdings=target_holdings,
+        simulated_holdings=simulated_holdings,
+        target_cashflows=empty_cashflows_frame(),
+        simulated_cashflows=empty_cashflows_frame(),
+        live_cashflows=empty_cashflows_frame(),
+        live_trades=empty_trades_frame(),
+        simulated_trades=empty_trades_frame(),
+        ledger=ledger_mapping(nav_end=1135.0),
+        allow_cross_book_mismatch=False,
+    )
+    assert union.live_pnl == pytest.approx(135.0)
+    flat = returns_frame()
+    flat["live"] = flat["target"]
+    flat["simulated"] = flat["target"]
+    zero = _te(returns=flat)
+    assert zero.live_target == pytest.approx(0.0)
+    drifted = returns_frame()
+    drifted["live"] = [value + 0.01 for value in drifted["target"]]
+    drift = _te(returns=drifted)
+    assert drift.live_target == pytest.approx(0.0)
+    assert float(drift.summary.loc["L-T", "active_return_mean"]) == pytest.approx(0.01)
+    with pytest.raises(tracking.TrackingError, match="two observations"):
+        _te(window=1)
+    with pytest.raises(tracking.AlignmentError, match="unique"):
+        frame = returns_frame()
+        stamps = list(frame.index)
+        stamps[1] = stamps[0]
+        frame.index = pd.DatetimeIndex(stamps, tz="UTC")
+        _te(returns=frame)
+    sample = _te(ddof=1)
+    population = _te(ddof=0)
+    assert population.live_target != pytest.approx(sample.live_target)
+    ns = returns_frame()
+    us = returns_frame()
+    us.index = us.index.as_unit("us")
+    assert (
+        _te(returns=ns).run.input_hashes["returns"] == _te(returns=us).run.input_hashes["returns"]
+    )
+
+
+def test_ledger_int_and_float_hash_equal_and_unknown_keys_raise() -> None:
+    tracking = _tracking()
+    integer = ledger_mapping()
+    integer["nav_start"] = 1000
+    first = _attribution(ledger=integer)
+    second = _attribution(ledger=ledger_mapping())
+    assert first.run.input_hashes["ledger"] == second.run.input_hashes["ledger"]
+    bad = ledger_mapping()
+    bad["extra"] = 1.0
+    with pytest.raises(tracking.TrackingError, match="unknown ledger"):
+        _attribution(ledger=bad)
+
+
+def test_caller_cannot_overwrite_conventions() -> None:
+    report = _attribution(parameters={"conventions": "caller", "seed": 3})
+    assert report.run.parameters["conventions"] == "quantplex.risk.tracking.pnl.v1"
+
+
+def test_duplicate_columns_and_float32_and_unit_mismatch() -> None:
+    pd = pytest.importorskip("pandas")
+    tracking = _tracking()
+    holdings = holdings_frame()
+    holdings = pd.concat([holdings, holdings[["quantity"]]], axis=1)
+    with pytest.raises(tracking.DuplicateColumnError):
+        tracking.book_pnl(
+            holdings,
+            prices_frame(),
+            empty_trades_frame(),
+            cashflows_frame(fee=3.0),
+            book="target",
+            base_currency=BASE_CURRENCY,
+            as_of=AS_OF,
+            timestamp=TIMESTAMP,
+        )
+    prices = prices_frame()
+    prices["price_end"] = prices["price_end"].astype("float32")
+    with pytest.raises(tracking.TrackingError, match="float32"):
+        tracking.book_pnl(
+            holdings_frame(),
+            prices,
+            empty_trades_frame(),
+            cashflows_frame(fee=3.0),
+            book="target",
+            base_currency=BASE_CURRENCY,
+            as_of=AS_OF,
+            timestamp=TIMESTAMP,
+        )
+    frame = returns_frame()
+    frame.attrs["quantplex_units"] = {
+        "live": "percent_return",
+        "target": "percent_return",
+        "simulated": "percent_return",
+    }
+    with pytest.raises(tracking.ReturnUnitError, match="return_unit"):
+        _te(returns=frame, return_unit="decimal")
