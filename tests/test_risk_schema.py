@@ -9,6 +9,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+pytest.importorskip("pandas")
+
 from quantplex.risk._optional import risk_extra_installed
 from schema_fixtures import (
     AS_OF,

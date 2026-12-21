@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+pytest.importorskip("pandas")
+
 from policy_fixtures import TEXTBOOK_POLICY, TEXTBOOK_POLICY_REORDERED, TEXTBOOK_POLICY_TIGHTER_CAP
 from quantplex.risk._optional import risk_extra_installed
 from schema_fixtures import PARAMETERS, TIMESTAMP, positions_frame

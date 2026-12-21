@@ -16,9 +16,11 @@ EXAMPLES = ROOT / "examples"
 PITFALL = EXAMPLES / "pitfalls" / "sharpe_missing_data.py"
 UNITS_PITFALL = EXAMPLES / "pitfalls" / "percent_vs_decimal_units.py"
 YAML_PITFALL = EXAMPLES / "pitfalls" / "yaml_11_footguns.py"
+LOOKTHROUGH_PITFALL = EXAMPLES / "pitfalls" / "lookthrough_double_counting.py"
 PAGE = ROOT / "docs" / "chapters" / "risk-adjusted-performance.md"
 UNITS_PAGE = ROOT / "docs" / "chapters" / "factor-model.md"
 YAML_PAGE = ROOT / "docs" / "chapters" / "policy.md"
+LOOKTHROUGH_PAGE = ROOT / "docs" / "chapters" / "exposure.md"
 
 
 def _eager_public_names() -> None:
@@ -180,5 +182,33 @@ def test_units_pitfall_page_quotes_the_example() -> None:
         "return unit must be decimal",
         "does not infer a unit from that magnitude",
         "examples/pitfalls/percent_vs_decimal_units.py",
+    ):
+        assert snippet in text, snippet
+
+
+def test_lookthrough_double_counting_naive_result() -> None:
+    _require_example_stack()
+    results = _load_example(LOOKTHROUGH_PITFALL, "lookthrough_double_counting").naive_results()
+    assert results["naive_direct_weight"] == pytest.approx(0.4)
+    assert results["true_name_weight"] == pytest.approx(0.7)
+    assert results["double_counted_nav"] == pytest.approx(1600.0)
+    assert results["nav"] == pytest.approx(1000.0)
+    assert results["looked_through_name"] == pytest.approx(700.0)
+    if results["risk_extra"]:
+        assert results["library_reconciled"]
+        assert results["library_name_market_value"] == pytest.approx(700.0)
+        assert results["library_gap"] == pytest.approx(0.0)
+
+
+def test_lookthrough_pitfall_page_quotes_the_example() -> None:
+    text = LOOKTHROUGH_PAGE.read_text(encoding="utf-8")
+    assert "(lookthrough-double-counting)=" in text
+    for snippet in (
+        "40 percent",
+        "70 percent",
+        "1600",
+        "1000",
+        "examples/pitfalls/lookthrough_double_counting.py",
+        "do not look through linearly",
     ):
         assert snippet in text, snippet
