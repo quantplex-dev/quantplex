@@ -13,6 +13,9 @@ SYNTHETIC_FIGI = "QSGQPLX00017"
 SYNTHETIC_FIGI_ETF = "QSGQPLXFND11"
 SYNTHETIC_TICKER = "QPXA"
 SYNTHETIC_TICKER_B = "QPXB"
+SYNTHETIC_TICKER_NA = "NA"
+# All-digit fictional CUSIP with a valid check digit.
+SYNTHETIC_CUSIP_DIGITS = "001234566"
 
 AS_OF = date(2026, 12, 18)
 TIMESTAMP = datetime(2026, 12, 18, 21, 0, tzinfo=UTC)
@@ -63,4 +66,66 @@ def ticker_positions_frame(labels: list[str]):
             "currency": ["USD"] * count,
         },
         index=pd.Index(labels, name="identifier"),
+    )
+
+
+FACTORS = ("MKT", "SIZE")
+ANNUALISATION = 1.0
+
+
+def exposures_frame():
+    import pandas as pd
+
+    return pd.DataFrame(
+        {
+            "identifier_kind": ["ISIN", "ISIN"],
+            "MKT": [1.0, 1.0],
+            "SIZE": [0.5, -0.5],
+        },
+        index=pd.Index([SYNTHETIC_ISIN, SYNTHETIC_ISIN_B], name="identifier"),
+    )
+
+
+def factor_returns_frame():
+    import pandas as pd
+
+    return pd.DataFrame(
+        {
+            "MKT": [0.01, -0.02],
+            "SIZE": [0.00, 0.01],
+        },
+        index=pd.DatetimeIndex(["2026-12-17", "2026-12-18"], name="date"),
+    )
+
+
+def factor_covariance_frame():
+    import pandas as pd
+
+    return pd.DataFrame(
+        {
+            "MKT": [0.04, 0.00],
+            "SIZE": [0.00, 0.01],
+        },
+        index=pd.Index(["MKT", "SIZE"], name="factor"),
+    )
+
+
+def specific_risk_frame():
+    import pandas as pd
+
+    return pd.DataFrame(
+        {
+            "identifier_kind": ["ISIN", "ISIN"],
+            "specific_risk": [0.20, 0.10],
+        },
+        index=pd.Index([SYNTHETIC_ISIN, SYNTHETIC_ISIN_B], name="identifier"),
+    )
+
+
+def holdings_weights_frame():
+    import pandas as pd
+
+    return pd.DataFrame(
+        {"weight": [0.6, 0.4]},
+        index=pd.Index([SYNTHETIC_ISIN, SYNTHETIC_ISIN_B], name="identifier"),
     )

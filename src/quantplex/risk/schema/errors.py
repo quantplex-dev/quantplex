@@ -132,3 +132,19 @@ class ProvenanceError(SchemaError):
 
 class StaleRunRecordError(ProvenanceError):
     """A run record's table hash does not match the table it was found on."""
+
+
+class AlignmentError(SchemaError):
+    """Security identifiers or factor names are not aligned across tables."""
+
+
+class CovarianceError(SchemaError):
+    """Factor covariance is not symmetric or not positive semi-definite."""
+
+
+class ReturnUnitError(SchemaError):
+    """A return unit is missing or does not match the declared unit."""
+
+
+class AnnualisationError(SchemaError):
+    """A covariance horizon or annualisation factor does not match."""
