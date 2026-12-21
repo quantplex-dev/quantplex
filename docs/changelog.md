@@ -12,6 +12,7 @@ The same notes are in the repository file `CHANGELOG.md`.
 
 - `quantplex.risk` imports with the standard library only. Framework subpackages load on access and name the `quantplex[risk]` install when that extra is missing. Book-core calculations are unchanged: this release still has none. The flat names reserved for them are recorded in the conventions.
 - `quantplex.risk.schema` defines frozen contracts for positions and ETF constituents, `TableSpec` column units, identifier labels, and `RunRecord` provenance. Importing the subpackage still requires the `risk` extra. Run records are immutable, table hashes are canonical across pandas versions, and identifier labels are stored in canonical form.
+- `quantplex.risk.stress` measures ex-ante VaR and expected shortfall by filtered historical simulation with an EWMA filter or an `arch` GARCH(1,1) model. Returns are decimal at the public API. GARCH is fitted on percent returns and every output is converted back to decimal. Estimation for date `t` uses observations strictly before `t`. VaR and ES follow the loss-sign convention on `L = -return`.
 
 (changelog-0-0-2)=
 ## 0.0.2 - 2026-12-09
