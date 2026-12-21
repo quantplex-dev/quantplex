@@ -12,9 +12,9 @@ generated module page to ``api/_generated/`` when the docs are built.
 ``quantplex.risk`` is a namespace. Its framework subpackages are lazy. The
 generated module page lists them when the docs are built with the ``risk``
 extra installed. ``quantplex.risk.schema`` documents the table contracts.
-``quantplex.risk.derivatives`` documents European prices, Greeks, and
-implied volatility. ``quantplex.dates.year_fraction`` documents the
-day-count year fraction.
+``quantplex.risk.derivatives`` documents European prices, Greeks,
+implied volatility, spot-by-vol revaluation, and SVI surface diagnostics.
+``quantplex.dates.year_fraction`` documents the day-count year fraction.
 This release has no book-core calculation functions.
 
 .. autosummary::
@@ -59,6 +59,11 @@ European option measurement exported by ``quantplex.risk.derivatives``:
    quantplex.risk.derivatives.price_option_contracts
    quantplex.risk.derivatives.greeks_option_contracts
    quantplex.risk.derivatives.implied_volatility_option_contracts
+   quantplex.risk.derivatives.revaluation_grid
+   quantplex.risk.derivatives.revaluation_grid_option_contracts
+   quantplex.risk.derivatives.validate_svi_slice
+   quantplex.risk.derivatives.validate_svi_surface
+   quantplex.risk.derivatives.calibrate_svi
 
 Day-count year fractions exported by ``quantplex.dates``:
 

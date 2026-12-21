@@ -75,6 +75,20 @@ class Unit(StrEnum):
     THETA_PER_TRADING_DAY = "theta_per_trading_day"
     IMPLIED_VOLATILITY = "implied_volatility"
     STATUS = "status"
+    SPOT_SHOCK = "spot_shock"
+    VOL_SHOCK = "vol_shock"
+    LOG_MONEYNESS = "log_moneyness"
+    TOTAL_VARIANCE = "total_variance"
+    SVI_A = "svi_a"
+    SVI_B = "svi_b"
+    SVI_RHO = "svi_rho"
+    SVI_M = "svi_m"
+    SVI_SIGMA = "svi_sigma"
+    DURRLEMAN_G = "durrleman_g"
+    TOTAL_VARIANCE_CHANGE = "total_variance_change"
+    RESIDUAL = "residual"
+    FLAG = "flag"
+    COUNT = "count"
 
 
 @dataclass(frozen=True)

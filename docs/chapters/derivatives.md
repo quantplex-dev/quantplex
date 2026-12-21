@@ -8,7 +8,7 @@ import quantplex as qpx
 (derivatives-status)=
 ## Status
 
-`quantplex.risk.derivatives` prices European options, reports analytic Greeks, and solves implied volatility. Importing that subpackage requires the `risk` extra. `import quantplex` and `import quantplex.risk` stay dependency-free.
+`quantplex.risk.derivatives` prices European options, reports analytic Greeks, solves implied volatility, revalues a spot-by-vol grid, and diagnoses SVI volatility surfaces. Importing that subpackage requires the `risk` extra. `import quantplex` and `import quantplex.risk` stay dependency-free.
 
 The functions report. They do not construct hedges or emit orders.
 
@@ -102,6 +102,72 @@ omitted vega_scale: european_greeks() missing 1 required keyword-only argument: 
 
 The contract is an at-the-money European call with spot 100, strike 100, volatility 0.20, rate 0.05, dividend yield 0.01, borrow cost 0, multiplier 1, and one year to expiry. The per-1.00 vega is 37.759294329065. The per-0.01 vega is 0.377592943291. Their ratio is 100.0. The annual theta is -5.731666947009. The calendar-day theta is -0.015703197115. Their ratio is 365.0. Omitting `vega_scale` raises `TypeError`.
 
+(derivatives-revaluation)=
+## Spot-by-vol revaluation
+
+`revaluation_grid` and `revaluation_grid_option_contracts` reprice each European contract on an explicit spot-shock and vol-shock grid. Each shocked price is the Black-Scholes-Merton price at the shocked spot and volatility. The grid therefore reproduces direct repricing.
+
+`spot_shock_mode` and `vol_shock_mode` are required. `relative` applies `level * (1 + shock)`. `absolute` applies `level + shock`. There is no default mode.
+
+The same table reports full-revaluation P&L, delta-only P&L `delta * dS`, and delta-gamma P&L `delta * dS + 0.5 * gamma * dS^2`. Those approximations are diagnostics. They are not a substitute for the full revaluation. Phase 1 revalues `european` exercise only. Any other `exercise_style` raises `NotImplementedError`.
+
+Every output table carries a `RunRecord` with the shock modes, the shock grids, and the input hashes.
+
+(derivatives-revaluation-pitfall)=
+## Pitfall: delta versus full revaluation
+
+A delta-only P&L is linear in the spot move and ignores volatility. A delta-gamma P&L still ignores volatility. On a large spot move, and on any volatility move, those approximations misstate the full-revaluation P&L.
+
+The figures below are from `examples/pitfalls/delta_vs_full_revaluation.py`. The test suite runs that script. The contract is the same at-the-money European call as the Greek-units pitfall. The spot shock is `-0.20` relative. The volatility shock is `+0.10` absolute.
+
+```text
+base price 9.826297782739
+spot -20 percent full pnl -8.137695143025
+spot -20 percent delta pnl -12.235262016198
+spot -20 percent delta-gamma pnl -8.459332583291
+vol +0.10 full pnl 3.790119594773
+vol +0.10 delta pnl 0.000000000000
+vol +0.10 delta-gamma pnl 0.000000000000
+combined full pnl -5.534653803733
+combined delta pnl -12.235262016198
+combined delta-gamma pnl -8.459332583291
+combined delta residual 6.700608212465
+combined delta-gamma residual 2.924678779559
+```
+
+On the 20 percent spot decline with unchanged volatility, full revaluation loses 8.137695143025. Delta-only reports a loss of 12.235262016198. Delta-gamma reports a loss of 8.459332583291. On a volatility rise of 0.10 with unchanged spot, full revaluation gains 3.790119594773. Both approximations report 0. On the combined move, full revaluation loses 5.534653803733. The delta residual is 6.700608212465. The delta-gamma residual is 2.924678779559.
+
+(derivatives-surface)=
+## SVI volatility surface
+
+The default surface API is validate-only. `validate_svi_slice` and `validate_svi_surface` take raw SVI parameters `(a, b, rho, m, sigma)` and an explicit log-moneyness `k` grid, and return diagnostic flags. They do not fit quotes.
+
+Raw parameter bounds are reported separately:
+
+* `b >= 0`
+* `|rho| < 1`
+* `sigma > 0`
+* `a + b * abs(sigma) * sqrt(1 - rho^2) >= 0` when `b >= 0` and `|rho| <= 1`
+
+Those bounds are necessary and not sufficient. When `b < 0` or `|rho| > 1`, total variance is unbounded below, so the minimum-variance flag is false.
+
+Butterfly arbitrage uses Durrleman's condition. With total variance `w(k)` and the analytical derivatives `w'(k)` and `w''(k)`,
+
+\[
+g(k) = \left(1 - \frac{k w'(k)}{2 w(k)}\right)^2 - \frac{w'(k)^2}{4}\left(\frac{1}{w(k)} + \frac{1}{4}\right) + \frac{w''(k)}{2}.
+\]
+
+The slice passes when `g(k) >= 0` on every point of the explicit `k` grid. If `w(k) <= 0` or the derivatives are undefined, that grid point fails and `min_g` is missing. The offending `k` is recorded only when the butterfly check fails. A slice can pass the raw bounds and still fail this check.
+
+Calendar arbitrage requires total variance `w(k, T)` to be non-decreasing in `T` at each `k` across maturity slices sorted by `time_to_expiry`. The report includes the minimum cross-slice `dw`. The offending `(k, T_short, T_long)` triple is recorded only when the calendar check fails. Each slice can pass the raw bounds and the butterfly check while the surface still fails the calendar check.
+
+(derivatives-calibration)=
+## Diagnostic SVI calibration
+
+`calibrate_svi` is optional and diagnostic. `seed` and `n_starts` are required. The fit is multi-start least squares with a seeded generator and no unseeded randomness. The result reports fit residuals, per-start convergence flags, and the best-of-starts parameters. The fitted surface then goes through the same raw-bound, butterfly, and calendar checks as the validate-only API.
+
+The calibration module is the measurement use of `scipy.optimize` named by the read-only boundary. It does not return target weights, hedges, or orders.
+
 (derivatives-api)=
 ## API
 
@@ -115,7 +181,15 @@ The contract is an at-the-money European call with spot 100, strike 100, volatil
    quantplex.risk.derivatives.price_option_contracts
    quantplex.risk.derivatives.greeks_option_contracts
    quantplex.risk.derivatives.implied_volatility_option_contracts
+   quantplex.risk.derivatives.revaluation_grid
+   quantplex.risk.derivatives.revaluation_grid_option_contracts
+   quantplex.risk.derivatives.validate_svi_slice
+   quantplex.risk.derivatives.validate_svi_surface
+   quantplex.risk.derivatives.calibrate_svi
    quantplex.risk.derivatives.EuropeanGreeks
    quantplex.risk.derivatives.ImpliedVolatilityResult
+   quantplex.risk.derivatives.SviSliceDiagnostics
+   quantplex.risk.derivatives.SviSurfaceDiagnostics
+   quantplex.risk.derivatives.SviCalibrationResult
    quantplex.dates.year_fraction
 ```
