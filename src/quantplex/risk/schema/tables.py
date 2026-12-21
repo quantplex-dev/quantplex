@@ -8,11 +8,15 @@ read-only, and return a fresh copy on access.
 
 from __future__ import annotations
 
+import copy
+import math
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from enum import StrEnum
 from typing import Literal, cast
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -32,8 +36,11 @@ from quantplex.risk.schema.errors import (
     UnitError,
 )
 
+UNIT_ATTR = "quantplex_units"
 _ON_MISSING = frozenset({"raise", "propagate"})
-_UNIT_ATTR = "quantplex_units"
+_CURRENCY = re.compile(r"^[A-Z]{3}$")
+_WEIGHT_ABS_LIMIT = 5.0
+_UTC_NAMES = frozenset({"UTC", "utc", "Etc/UTC"})
 
 
 class Unit(StrEnum):
@@ -91,7 +98,8 @@ class TableSpec:
     name :
         Contract name.
     columns :
-        Column contracts, in the required order only when ``ordered`` is true.
+        Column contracts. Extra columns are rejected unless
+        ``allow_extra_columns`` is true.
     index_unique :
         Whether index labels must be unique.
     index_timezone :
@@ -152,6 +160,9 @@ class TableSpec:
             _check_dtype(column, series)
             if not column.nullable and bool(series.isna().any()):
                 raise NullabilityError(column.name)
+            _check_finite(column, series)
+            _check_weight(column, series)
+            _check_currency(column, series)
         return freeze_frame(frame)
 
 
@@ -203,22 +214,73 @@ def column_sum(series: pd.Series, *, on_missing: str, column: str) -> float:
         if policy == "raise":
             raise MissingDataError(column)
         return float("nan")
+    if bool((~series.map(_is_finite_number)).any()):
+        raise SchemaError(f"column {column!r}: values must be finite")
     total = series.sum(skipna=False)
     return float(total)
 
 
 def copy_frame(frame: pd.DataFrame) -> pd.DataFrame:
-    """Return a deep copy of ``frame``, including ``attrs``."""
+    """Return a deep copy of ``frame``, including a deep copy of ``attrs``."""
     copied = frame.copy(deep=True)
-    copied.attrs = dict(frame.attrs)
+    copied.attrs = copy.deepcopy(dict(frame.attrs))
     return copied
 
 
 def freeze_frame(frame: pd.DataFrame) -> pd.DataFrame:
     """Copy ``frame`` and mark the stored blocks read-only where possible."""
     frozen = copy_frame(frame)
-    _mark_read_only(frozen)
+    mark_read_only(frozen)
     return frozen
+
+
+def mark_read_only(frame: pd.DataFrame) -> None:
+    """Mark underlying buffers of ``frame`` read-only where possible."""
+    manager = getattr(frame, "_mgr", None)
+    blocks: Sequence[object]
+    if manager is None:
+        blocks = ()
+    else:
+        blocks = tuple(getattr(manager, "blocks", ()))
+    for block in blocks:
+        values = getattr(block, "values", None)
+        _freeze_array(values)
+    _freeze_array(getattr(frame.index, "_values", None))
+    for name in frame.columns:
+        try:
+            array = frame[name].to_numpy(copy=False)
+        except (TypeError, ValueError):
+            continue
+        _freeze_array(array)
+
+
+def series_from_list(
+    values: Sequence[object],
+    *,
+    index: Sequence[object] | None = None,
+    name: str | None = None,
+) -> pd.Series:
+    """Build a framework series from a book-core list.
+
+    ``None`` becomes NaN. Other values are kept.
+    """
+    converted = [float("nan") if value is None else value for value in values]
+    series = pd.Series(converted, index=None if index is None else list(index), name=name)
+    return series
+
+
+def list_from_series(series: pd.Series) -> list[object]:
+    """Return a book-core list from a framework series.
+
+    NaN, pandas ``NA``, and ``NaT`` become ``None``.
+    """
+    converted: list[object] = []
+    for value in series.tolist():
+        if _is_missing(value):
+            converted.append(None)
+        else:
+            converted.append(value)
+    return converted
 
 
 def normalize_as_of(value: object) -> date | pd.Timestamp:
@@ -226,7 +288,8 @@ def normalize_as_of(value: object) -> date | pd.Timestamp:
 
     A :class:`datetime.date` is accepted. A :class:`datetime.datetime` or
     :class:`pandas.Timestamp` is accepted only when it is timezone-aware.
-    A timezone-naive datetime or timestamp is rejected.
+    Aware timestamps are converted to UTC. A timezone-naive datetime or
+    timestamp is rejected.
 
     Parameters
     ----------
@@ -236,7 +299,7 @@ def normalize_as_of(value: object) -> date | pd.Timestamp:
     Returns
     -------
     datetime.date or pandas.Timestamp
-        The date, or the aware timestamp.
+        The date, or the UTC timestamp.
 
     Raises
     ------
@@ -248,14 +311,23 @@ def normalize_as_of(value: object) -> date | pd.Timestamp:
     if isinstance(value, pd.Timestamp):
         if value.tz is None:
             raise NaiveTimestampError("as_of timestamp must be timezone-aware")
-        return value
+        _reject_nanoseconds(value, label="as_of")
+        return value.tz_convert("UTC")
     if isinstance(value, datetime):
         if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
             raise NaiveTimestampError("as_of datetime must be timezone-aware")
-        return pd.Timestamp(value)
+        return pd.Timestamp(value).tz_convert("UTC")
     if isinstance(value, date):
         return value
     raise AsOfError("as_of must be a datetime.date or a timezone-aware timestamp")
+
+
+def canonical_as_of(value: date | pd.Timestamp) -> str:
+    """Return the canonical ISO form of a normalised ``as_of`` value."""
+    if isinstance(value, pd.Timestamp):
+        utc = value.tz_convert("UTC")
+        return utc.isoformat().replace("+00:00", "Z")
+    return value.isoformat()
 
 
 def require_compatible_as_of(
@@ -277,24 +349,40 @@ def require_compatible_as_of(
 
 
 def require_utc_timestamp(value: object, *, label: str = "timestamp") -> datetime:
-    """Return ``value`` as a timezone-aware UTC datetime.
+    """Return ``value`` as an explicit UTC datetime.
 
     The caller must supply the timestamp. This function does not read the
-    clock.
+    clock. The timezone must be UTC itself, not merely a zero offset such as
+    ``Europe/London`` in winter. Non-zero nanoseconds are rejected.
     """
+    tz: tzinfo | None
     if isinstance(value, pd.Timestamp):
         if value.tz is None:
             raise NaiveTimestampError(f"{label} must be timezone-aware")
-        instant = value.to_pydatetime()
+        _reject_nanoseconds(value, label=label)
+        if not _is_explicit_utc(value.tz):
+            raise TimezoneError(f"{label} must be UTC")
+        instant = value.tz_convert("UTC").to_pydatetime()
+        tz = instant.tzinfo
     elif isinstance(value, datetime):
         instant = value
+        tz = value.tzinfo
     else:
         raise TimezoneError(f"{label} must be a timezone-aware UTC timestamp")
-    if instant.tzinfo is None or instant.utcoffset() is None:
+    if tz is None or instant.utcoffset() is None:
         raise NaiveTimestampError(f"{label} must be timezone-aware")
+    if not _is_explicit_utc(tz):
+        raise TimezoneError(f"{label} must be UTC")
     if instant.utcoffset() != timedelta(0):
         raise TimezoneError(f"{label} must be UTC")
-    return instant
+    return instant.astimezone(UTC)
+
+
+def check_currency_code(value: object, *, column: str = "currency") -> str:
+    """Return ``value`` when it is a three-letter uppercase ASCII currency code."""
+    if not isinstance(value, str) or _CURRENCY.fullmatch(value) is None:
+        raise SchemaError(f"column {column!r}: currency code must be three uppercase ASCII letters")
+    return value
 
 
 def _unit(value: object, *, column: str) -> Unit:
@@ -309,6 +397,8 @@ def _unit(value: object, *, column: str) -> Unit:
 
 
 def _check_columns(spec: TableSpec, frame: pd.DataFrame) -> None:
+    if not bool(frame.columns.is_unique):
+        raise SchemaError(f"table {spec.name!r}: duplicate column names")
     present = [str(name) for name in frame.columns]
     required = [column.name for column in spec.columns]
     for name in required:
@@ -330,13 +420,15 @@ def _check_index(spec: TableSpec, frame: pd.DataFrame) -> None:
         raise DuplicateIndexError()
     index = frame.index
     if isinstance(index, pd.DatetimeIndex):
-        timezone = None if index.tz is None else str(index.tz)
+        timezone_name = None if index.tz is None else str(index.tz)
         if spec.index_timezone is None:
-            if timezone is not None:
-                raise IndexTimezoneError(f"datetime index must be timezone-naive, got {timezone}")
-        elif timezone != spec.index_timezone:
+            if timezone_name is not None:
+                raise IndexTimezoneError(
+                    f"datetime index must be timezone-naive, got {timezone_name}"
+                )
+        elif timezone_name != spec.index_timezone:
             raise IndexTimezoneError(
-                f"datetime index timezone must be {spec.index_timezone}, got {timezone}"
+                f"datetime index timezone must be {spec.index_timezone}, got {timezone_name}"
             )
         return
     if spec.index_timezone is not None:
@@ -344,11 +436,11 @@ def _check_index(spec: TableSpec, frame: pd.DataFrame) -> None:
 
 
 def _check_units(spec: TableSpec, frame: pd.DataFrame) -> None:
-    declared = frame.attrs.get(_UNIT_ATTR)
+    declared = frame.attrs.get(UNIT_ATTR)
     if declared is None:
         return
     if not isinstance(declared, Mapping):
-        raise SchemaError(f"table {spec.name!r}: attrs[{_UNIT_ATTR!r}] must be a mapping")
+        raise SchemaError(f"table {spec.name!r}: attrs[{UNIT_ATTR!r}] must be a mapping")
     for column in spec.columns:
         if column.name not in declared:
             continue
@@ -365,41 +457,103 @@ def _check_units(spec: TableSpec, frame: pd.DataFrame) -> None:
 def _check_dtype(column: ColumnSpec, series: pd.Series) -> None:
     actual = str(series.dtype)
     if column.dtype == "float64":
-        if pd.api.types.is_float_dtype(series) and not pd.api.types.is_bool_dtype(series):
+        if actual in {"float64", "Float64"}:
             return
         raise DtypeError(column.name, column.dtype, actual)
     if column.dtype == "int64":
-        if pd.api.types.is_integer_dtype(series) and not pd.api.types.is_bool_dtype(series):
+        if actual in {"int64", "Int64"}:
             return
         raise DtypeError(column.name, column.dtype, actual)
     if column.dtype == "bool":
-        if pd.api.types.is_bool_dtype(series):
+        if actual in {"bool", "boolean"}:
             return
         raise DtypeError(column.name, column.dtype, actual)
-    if pd.api.types.is_bool_dtype(series) or pd.api.types.is_numeric_dtype(series):
-        raise DtypeError(column.name, column.dtype, actual)
-    if pd.api.types.is_string_dtype(series) or series.dtype == object:
+    if series.dtype == object:
+        for value in series.tolist():
+            if _is_missing(value):
+                continue
+            if not isinstance(value, str):
+                raise DtypeError(column.name, column.dtype, actual)
+        return
+    if _is_string_dtype(series):
         return
     raise DtypeError(column.name, column.dtype, actual)
 
 
-def _mark_read_only(frame: pd.DataFrame) -> None:
-    manager = getattr(frame, "_mgr", None)
-    blocks: Sequence[object]
-    if manager is None:
-        blocks = ()
-    else:
-        blocks = tuple(getattr(manager, "blocks", ()))
-    for block in blocks:
-        values = getattr(block, "values", None)
-        _freeze_array(values)
-    _freeze_array(getattr(frame.index, "_values", None))
-    for name in frame.columns:
-        try:
-            array = frame[name].to_numpy(copy=False)
-        except (TypeError, ValueError):
+def _check_finite(column: ColumnSpec, series: pd.Series) -> None:
+    if column.dtype != "float64":
+        return
+    for value in series.tolist():
+        if _is_missing(value):
             continue
-        _freeze_array(array)
+        if not _is_finite_number(value):
+            raise SchemaError(f"column {column.name!r}: values must be finite")
+
+
+def _check_weight(column: ColumnSpec, series: pd.Series) -> None:
+    unit = column.unit
+    if unit != Unit.WEIGHT:
+        return
+    for value in series.tolist():
+        if _is_missing(value):
+            continue
+        number = float(value)
+        if abs(number) > _WEIGHT_ABS_LIMIT:
+            raise UnitError(
+                column.name,
+                "weight must be a decimal fraction, not a percent-scale value",
+            )
+
+
+def _check_currency(column: ColumnSpec, series: pd.Series) -> None:
+    if column.unit != Unit.CURRENCY_CODE:
+        return
+    for value in series.tolist():
+        if _is_missing(value):
+            continue
+        check_currency_code(value, column=column.name)
+
+
+def _is_string_dtype(series: pd.Series) -> bool:
+    dtype = str(series.dtype)
+    return dtype in {"string", "str", "string[python]", "string[pyarrow]"} or dtype.startswith(
+        "string["
+    )
+
+
+def _is_missing(value: object) -> bool:
+    if value is None:
+        return True
+    try:
+        result = pd.isna(value)
+    except (TypeError, ValueError):
+        return False
+    return bool(result) if isinstance(result, (bool, int)) else False
+
+
+def _is_finite_number(value: object) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return math.isfinite(float(value))
+
+
+def _reject_nanoseconds(value: pd.Timestamp, *, label: str) -> None:
+    if int(value.nanosecond) != 0:
+        raise TimezoneError(f"{label} must not carry non-zero nanoseconds")
+
+
+def _is_explicit_utc(tz: object) -> bool:
+    if tz is UTC:
+        return True
+    if isinstance(tz, ZoneInfo) and tz.key in _UTC_NAMES:
+        return True
+    zone = getattr(tz, "zone", None)
+    if isinstance(zone, str) and zone in _UTC_NAMES:
+        return True
+    key = getattr(tz, "key", None)
+    if isinstance(key, str) and key in _UTC_NAMES:
+        return True
+    return str(tz) in _UTC_NAMES and tz is not None and str(tz) != "Europe/London"
 
 
 def _freeze_array(values: object) -> None:

@@ -27,6 +27,8 @@ _SEDOL_BODY = re.compile(r"^[B-DF-HJ-NP-TV-Z0-9]{6}$")
 _FIGI_BODY = re.compile(r"^[B-DF-HJ-NP-TV-Z]{2}G[B-DF-HJ-NP-TV-Z0-9]{8}$")
 _TICKER = re.compile(r"^[A-Z0-9][A-Z0-9./-]{0,31}$")
 _SEDOL_WEIGHTS = (1, 3, 1, 7, 3, 9)
+# ISO country prefixes reserved by the OpenFIGI allocation rules.
+_FIGI_RESERVED_PREFIXES = frozenset({"BS", "BM", "GG", "GB", "GH", "KY", "VG"})
 
 
 class IdentifierKind(StrEnum):
@@ -100,6 +102,8 @@ def _kind(kind: object) -> IdentifierKind:
         return kind
     if not isinstance(kind, str):
         raise IdentifierError("identifier kind must be a string")
+    if not kind.isascii():
+        raise IdentifierError("identifier kind must be ASCII")
     try:
         return IdentifierKind(kind.strip().upper())
     except ValueError as exc:
@@ -109,6 +113,8 @@ def _kind(kind: object) -> IdentifierKind:
 def _normalise_label(value: object, scheme: IdentifierKind) -> str:
     if not isinstance(value, str):
         raise IdentifierError(f"{scheme} identifier must be a string")
+    if not value.isascii():
+        raise IdentifierError(f"{scheme} identifier must be ASCII")
     label = value.strip().upper()
     if not label:
         raise IdentifierError(f"{scheme} identifier must be non-empty")
@@ -161,6 +167,8 @@ def _validate_figi(label: str) -> None:
         raise IdentifierError(
             "FIGI must be 12 characters: two consonants, 'G', eight consonants or digits, one digit"
         )
+    if label[:2] in _FIGI_RESERVED_PREFIXES:
+        raise IdentifierError(f"FIGI prefix {label[:2]!r} is reserved")
     expected = _cusip_check_digit(label[:11])
     if label[-1] != expected:
         raise CheckDigitError(f"FIGI check digit must be {expected}")

@@ -20,12 +20,14 @@ from quantplex.risk.schema.provenance import (
     RunRecord,
     attach_run_record,
     hash_table,
+    snapshot_as_of,
     verify_run_record,
 )
 from quantplex.risk.schema.tables import (
     ColumnSpec,
     TableSpec,
     Unit,
+    check_currency_code,
     check_on_missing,
     column_sum,
     copy_frame,
@@ -91,13 +93,17 @@ class Positions:
         """
         policy = check_on_missing(on_missing)
         as_of_value = normalize_as_of(as_of)
-        frozen = POSITIONS_SPEC.validate(table, on_missing=policy)
+        canonical = _canonical_position_table(table)
+        frozen = POSITIONS_SPEC.validate(canonical, on_missing=policy)
         _validate_position_identifiers(frozen)
         record = RunRecord.build(
             frozen,
             timestamp=timestamp,
             parameters=parameters,
             input_hashes=input_hashes,
+            as_of=snapshot_as_of(as_of_value),
+            contract="positions",
+            on_missing=policy,
         )
         attached = attach_run_record(frozen, record)
         return cls(
@@ -157,6 +163,23 @@ class Positions:
         )
 
 
+def _canonical_position_table(table: pd.DataFrame) -> pd.DataFrame:
+    copied = copy_frame(table)
+    if "identifier_kind" not in copied.columns:
+        raise SchemaError("column 'identifier_kind': required column is missing")
+    labels: list[str] = []
+    for identifier, kind in zip(copied.index, copied["identifier_kind"], strict=True):
+        if not isinstance(identifier, str):
+            raise IdentifierError("positions index labels must be identifier strings")
+        try:
+            scheme = IdentifierKind(str(kind))
+        except ValueError as exc:
+            raise IdentifierError(f"unknown identifier kind {kind!r}") from exc
+        labels.append(validate_identifier(identifier, scheme).value)
+    copied.index = pd.Index(labels, name=copied.index.name)
+    return copied
+
+
 def _validate_position_identifiers(table: pd.DataFrame) -> None:
     for identifier, kind in zip(table.index, table["identifier_kind"], strict=True):
         if not isinstance(identifier, str):
@@ -165,10 +188,11 @@ def _validate_position_identifiers(table: pd.DataFrame) -> None:
             scheme = IdentifierKind(str(kind))
         except ValueError as exc:
             raise IdentifierError(f"unknown identifier kind {kind!r}") from exc
-        validate_identifier(identifier, scheme)
+        canonical = validate_identifier(identifier, scheme).value
+        if canonical != identifier:
+            raise IdentifierError("positions index labels must be stored canonically")
     currencies = table["currency"]
     if bool(currencies.isna().any()):
         raise SchemaError("column 'currency': null values are not allowed")
     for currency in currencies:
-        if not isinstance(currency, str) or len(currency) != 3 or not currency.isalpha():
-            raise SchemaError("column 'currency': currency code must be a 3-letter string")
+        check_currency_code(currency)

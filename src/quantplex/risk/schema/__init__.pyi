@@ -36,9 +36,11 @@ from quantplex.risk.schema.tables import TableSpec as TableSpec
 from quantplex.risk.schema.tables import Unit as Unit
 from quantplex.risk.schema.tables import check_on_missing as check_on_missing
 from quantplex.risk.schema.tables import column_sum as column_sum
+from quantplex.risk.schema.tables import list_from_series as list_from_series
 from quantplex.risk.schema.tables import normalize_as_of as normalize_as_of
 from quantplex.risk.schema.tables import require_compatible_as_of as require_compatible_as_of
 from quantplex.risk.schema.tables import require_utc_timestamp as require_utc_timestamp
+from quantplex.risk.schema.tables import series_from_list as series_from_list
 
 __all__ = [
     "CONSTITUENTS_SPEC",
@@ -75,9 +77,11 @@ __all__ = [
     "check_on_missing",
     "column_sum",
     "hash_table",
+    "list_from_series",
     "normalize_as_of",
     "require_compatible_as_of",
     "require_utc_timestamp",
+    "series_from_list",
     "validate_identifier",
     "verify_run_record",
 ]
