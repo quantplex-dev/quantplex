@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://quantplex.org/schemas/policy.schema.json",
+  "title": "QuantPlex risk policy",
+  "description": "Declarative read-only risk limits. Numeric limits are plain numbers with an explicit unit field. Python additionally enforces unique limit names, finite values, calendar validity of effective_date, NFC labels, and rejection of control or format characters.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "policy_version", "effective_date", "limits"],
+  "properties": {
+    "schema_version": {
+      "description": "Policy schema version. This release accepts the integer 1, not 1.0.",
+      "type": "integer",
+      "const": 1
+    },
+    "policy_version": {
+      "description": "Caller-assigned policy version label.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": ".*\\S.*"
+    },
+    "effective_date": {
+      "description": "Calendar date or RFC 3339 timestamp when the policy takes effect.",
+      "type": "string",
+      "anyOf": [
+        { "format": "date", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        {
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[Tt]\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?(?:[Zz]|[+-]\\d{2}:\\d{2})$"
+        }
+      ]
+    },
+    "limits": {
+      "description": "Named monitoring limits. Python rejects duplicate names.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/limit" }
+    },
+    "models": {
+      "description": "Optional calibration settings. Model parameters do not belong in limits.",
+      "type": "object"
+    }
+  },
+  "$defs": {
+    "unit": {
+      "description": "Explicit unit for a numeric limit.",
+      "type": "string",
+      "enum": ["decimal", "percent", "bps", "currency", "days"]
+    },
+    "direction": {
+      "description": "Optional bound direction for a later monitoring phase.",
+      "type": "string",
+      "enum": ["upper", "lower", "abs"]
+    },
+    "limit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "metric", "value", "unit"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": ".*\\S.*"
+        },
+        "metric": {
+          "description": "Measured quantity. Textbook examples use drawdown and single_name_weight.",
+          "type": "string",
+          "minLength": 1,
+          "pattern": ".*\\S.*"
+        },
+        "value": {
+          "description": "Plain finite number. Unit suffixes such as 5% are not allowed. Python rejects NaN and infinities.",
+          "type": "number"
+        },
+        "unit": { "$ref": "#/$defs/unit" },
+        "tier": {
+          "description": "Optional tier index for a tiered limit such as a drawdown ladder.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "direction": { "$ref": "#/$defs/direction" }
+      }
+    }
+  }
+}

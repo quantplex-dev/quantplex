@@ -19,7 +19,7 @@ from quantplex.risk._lazy import LAZY_SUBPACKAGES
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
-OPTIONAL_ROOTS = ("numpy", "pandas", "scipy", "yaml", "arch", "statsmodels")
+OPTIONAL_ROOTS = ("numpy", "pandas", "scipy", "yaml", "jsonschema", "arch", "statsmodels")
 
 
 def _public(module: object) -> list[str]:
@@ -129,7 +129,7 @@ def test_import_risk_without_optional_dependencies() -> None:
             import quantplex.risk as risk
             assert risk.__name__ == "quantplex.risk"
             assert qpx.risk is risk
-            for blocked in ("numpy", "pandas", "scipy", "yaml", "arch", "statsmodels"):
+            for blocked in ("numpy", "pandas", "scipy", "yaml", "jsonschema", "arch", "statsmodels"):
                 assert blocked not in sys.modules, blocked
             print("imported")
             """

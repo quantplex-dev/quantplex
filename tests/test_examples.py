@@ -15,8 +15,10 @@ ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples"
 PITFALL = EXAMPLES / "pitfalls" / "sharpe_missing_data.py"
 UNITS_PITFALL = EXAMPLES / "pitfalls" / "percent_vs_decimal_units.py"
+YAML_PITFALL = EXAMPLES / "pitfalls" / "yaml_11_footguns.py"
 PAGE = ROOT / "docs" / "chapters" / "risk-adjusted-performance.md"
 UNITS_PAGE = ROOT / "docs" / "chapters" / "factor-model.md"
+YAML_PAGE = ROOT / "docs" / "chapters" / "policy.md"
 
 
 def _eager_public_names() -> None:
@@ -61,6 +63,13 @@ def test_examples_run() -> None:
     scripts = sorted(EXAMPLES.rglob("*.py"))
     assert scripts, "examples/ has no scripts"
     for script in scripts:
+        if script.name == "yaml_11_footguns.py":
+            try:
+                yaml_found = importlib.util.find_spec("yaml") is not None
+            except (ImportError, ValueError):
+                yaml_found = False
+            if not yaml_found:
+                continue
         runpy.run_path(str(script), run_name="__main__")
 
 
@@ -117,6 +126,44 @@ def test_percent_vs_decimal_units_naive_result() -> None:
     if results["risk_extra"]:
         assert results["schema_caught_mismatch"]
         assert "return unit" in str(results["schema_message"])
+
+
+def test_yaml_11_footguns_naive_result() -> None:
+    try:
+        yaml_found = importlib.util.find_spec("yaml") is not None
+    except (ImportError, ValueError):
+        yaml_found = False
+    if not yaml_found:
+        pytest.skip("yaml pitfall example needs PyYAML")
+    results = _load_example(YAML_PITFALL, "yaml_11_footguns").naive_results()
+    assert results["pyyaml_sci"] == "1e-2"
+    assert results["pyyaml_bool"] is False
+    assert results["pyyaml_sexagesimal"] == 90
+    assert results["pyyaml_percent"] == "5%"
+    assert results["pyyaml_duplicate"] == {"a": 2}
+    rejected = results.get("strict_rejected")
+    if results["risk_extra"]:
+        assert isinstance(rejected, dict)
+        assert all(rejected.values())
+        assert "1e-2" in str(rejected["sci"])
+        assert "NO" in str(rejected["bool"])
+        assert "1:30" in str(rejected["sexagesimal"])
+        assert "5%" in str(rejected["percent"])
+        assert "duplicate key" in str(rejected["duplicate"])
+
+
+def test_yaml_pitfall_page_quotes_the_example() -> None:
+    text = YAML_PAGE.read_text(encoding="utf-8")
+    assert "(yaml-11-footguns)=" in text
+    for snippet in (
+        "examples/pitfalls/yaml_11_footguns.py",
+        "PyYAML safe_load('1e-2')",
+        "PyYAML safe_load('NO')",
+        "PyYAML safe_load('1:30')",
+        "PyYAML safe_load('5%')",
+        "duplicate keys",
+    ):
+        assert snippet in text, snippet
 
 
 def test_units_pitfall_page_quotes_the_example() -> None:

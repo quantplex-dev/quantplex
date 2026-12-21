@@ -44,6 +44,7 @@ _DEPENDENCIES = (
     "pandas",
     "scipy",
     "PyYAML",
+    "jsonschema",
     "arch",
     "statsmodels",
 )
@@ -118,6 +119,9 @@ class RunRecord:
         Missing-data policy recorded with the snapshot.
     etf :
         Fund identifier for a constituents snapshot, otherwise ``None``.
+    policy_checksum :
+        Canonical checksum of the policy in force, or ``None`` when no
+        policy was supplied.
     """
 
     table_hash: str
@@ -133,6 +137,7 @@ class RunRecord:
     contract: str
     on_missing: str
     etf: str | None = None
+    policy_checksum: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "table_hash", _require_hex(self.table_hash, label="table_hash"))
@@ -158,6 +163,13 @@ class RunRecord:
         etf_value = cast(object, self.etf)
         if etf_value is not None and not isinstance(etf_value, str):
             raise ProvenanceError("etf must be a string or None")
+        checksum = _require_policy_checksum(self.policy_checksum)
+        object.__setattr__(self, "policy_checksum", checksum)
+        stored_policy = self.input_hashes.get("policy")
+        if checksum is None and stored_policy is not None:
+            raise ProvenanceError("input_hashes['policy'] requires policy_checksum")
+        if checksum is not None and stored_policy is not None and stored_policy != checksum:
+            raise ProvenanceError("input_hashes['policy'] conflicts with policy_checksum")
         expected = _record_hash(self)
         if self.record_hash:
             if self.record_hash != expected:
@@ -179,6 +191,7 @@ class RunRecord:
         contract: str = "table",
         on_missing: str = "raise",
         etf: str | None = None,
+        policy_checksum: str | None = None,
     ) -> RunRecord:
         """Build a record for ``table``.
 
@@ -201,9 +214,21 @@ class RunRecord:
             Missing-data policy.
         etf :
             Fund identifier for constituents.
+        policy_checksum :
+            Optional canonical policy checksum. When given, it is stored on
+            the record and also entered in ``input_hashes`` under ``policy``.
         """
         params = _require_parameters(parameters)
         hashes = _require_input_hashes(input_hashes)
+        checksum = _require_policy_checksum(policy_checksum)
+        existing = hashes.get("policy")
+        if checksum is not None and existing is not None and existing != checksum:
+            raise ProvenanceError("input_hashes['policy'] conflicts with policy_checksum")
+        if checksum is None and existing is not None:
+            checksum = existing
+        if checksum is not None:
+            hashes = dict(hashes)
+            hashes["policy"] = checksum
         return cls(
             table_hash=hash_table(table),
             input_hashes=hashes,
@@ -218,6 +243,7 @@ class RunRecord:
             contract=contract,
             on_missing=on_missing,
             etf=etf,
+            policy_checksum=checksum,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -236,6 +262,7 @@ class RunRecord:
             "contract": self.contract,
             "on_missing": self.on_missing,
             "etf": self.etf,
+            "policy_checksum": self.policy_checksum,
         }
 
     def to_json(self) -> str:
@@ -294,6 +321,26 @@ def run_record_from_table(table: pd.DataFrame) -> RunRecord:
     return record
 
 
+def verify_policy_checksum(record: object, policy_or_checksum: object) -> None:
+    """Raise if ``record`` does not carry the policy checksum.
+
+    A :class:`~quantplex.risk.schema.policy.Policy` is rehashed from its
+    content. The stored ``checksum`` attribute is not trusted. The record
+    hash, ``policy_checksum``, and ``input_hashes['policy']`` must agree.
+    """
+    if not isinstance(record, RunRecord):
+        raise ProvenanceError("record must be a RunRecord")
+    expected_record = _record_hash(record)
+    if record.record_hash != expected_record:
+        raise ProvenanceError("record_hash does not match the record fields")
+    expected = _policy_digest(policy_or_checksum)
+    if record.policy_checksum != expected:
+        raise ProvenanceError("RunRecord policy checksum does not match the policy")
+    stored = record.input_hashes.get("policy")
+    if stored != expected:
+        raise ProvenanceError("RunRecord input hash for policy does not match the policy")
+
+
 def verify_run_record(table: pd.DataFrame, record: object | None = None) -> RunRecord:
     """Check that ``record`` still describes ``table``.
 
@@ -343,6 +390,7 @@ def _record_kwargs(payload: Mapping[str, Any]) -> dict[str, Any]:
         "contract": payload["contract"],
         "on_missing": payload["on_missing"],
         "etf": payload["etf"],
+        "policy_checksum": payload.get("policy_checksum"),
     }
 
 
@@ -360,6 +408,7 @@ def _record_hash(record: RunRecord) -> str:
         "contract": record.contract,
         "on_missing": record.on_missing,
         "etf": record.etf,
+        "policy_checksum": record.policy_checksum,
     }
     return hash_bytes(_canonical_json(payload).encode("utf-8"))
 
@@ -380,6 +429,25 @@ def _require_parameters(parameters: object) -> dict[str, Any]:
     if cleaned["conventions"] is None or cleaned["seed"] is None:
         raise ProvenanceError("parameters conventions and seed must not be None")
     return cleaned
+
+
+def _require_policy_checksum(policy_checksum: object) -> str | None:
+    if policy_checksum is None:
+        return None
+    return _require_hex(policy_checksum, label="policy_checksum")
+
+
+def _policy_digest(policy_or_checksum: object) -> str:
+    if isinstance(policy_or_checksum, str):
+        return _require_hex(policy_or_checksum, label="policy_checksum")
+    verifier = getattr(policy_or_checksum, "verify", None)
+    mapper = getattr(policy_or_checksum, "to_mapping", None)
+    if callable(verifier) and callable(mapper):
+        verifier()
+        from quantplex.risk.schema.policy import policy_checksum
+
+        return policy_checksum(cast(Any, mapper()))
+    raise ProvenanceError("policy_or_checksum must be a Policy or a SHA-256 hex digest")
 
 
 def _require_input_hashes(input_hashes: object) -> dict[str, str]:

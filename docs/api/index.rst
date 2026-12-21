@@ -13,7 +13,8 @@ generated module page to ``api/_generated/`` when the docs are built.
 generated module page lists them when the docs are built with the ``risk``
 extra installed. ``quantplex.risk.schema`` documents the table contracts, including the
 factor-model bundle. ``quantplex.risk.adapters`` documents the Phase 1
-adapter protocols and the flat-file adapter.
+adapter protocols and the flat-file adapter. ``quantplex.risk.policy``
+documents declarative YAML limits.
 This release has no book-core calculation functions.
 
 .. autosummary::
@@ -51,5 +52,10 @@ Schema contracts exported by ``quantplex.risk.schema``:
    quantplex.risk.adapters.FlatFileAdapter
    quantplex.risk.adapters.PositionsAdapter
    quantplex.risk.adapters.FactorModelAdapter
+   quantplex.risk.policy.Policy
+   quantplex.risk.policy.load_policy
+   quantplex.risk.policy.load_policy_yaml
+   quantplex.risk.policy.diff_policies
+   quantplex.risk.schema.policy_checksum
 
 The version constant is :ref:`quantplex-version`.
