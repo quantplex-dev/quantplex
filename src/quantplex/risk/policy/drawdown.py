@@ -31,7 +31,7 @@ from quantplex.risk.policy._support import (
     canonical_nav_history,
     history_dates,
     limits_for,
-    ratio_limit,
+    positive_ratio,
     require_finite_positive,
     require_policy,
 )
@@ -149,7 +149,7 @@ def evaluate_drawdown_tiers(
     reached: list[str] = []
     active_tier = 0
     for limit in _drawdown_limits(checked):
-        threshold = _positive_ratio(limit)
+        threshold = positive_ratio(limit, kind="drawdown")
         if decline >= threshold:
             reached.append(limit.name)
             tier = 1 if limit.tier is None else int(limit.tier)
@@ -171,7 +171,7 @@ def drawdown_limit_rows(policy: Policy, snapshot: DrawdownSnapshot) -> list[dict
     """Return one monitoring row per drawdown limit."""
     rows: list[dict[str, object]] = []
     for limit in _drawdown_limits(policy):
-        threshold = _positive_ratio(limit)
+        threshold = positive_ratio(limit, kind="drawdown")
         breached = snapshot.decline >= threshold
         rows.append(
             {
@@ -183,7 +183,8 @@ def drawdown_limit_rows(policy: Policy, snapshot: DrawdownSnapshot) -> list[dict
                 "decline": snapshot.decline,
                 "limit_value": float(limit.value),
                 "limit_unit": limit.unit,
-                "tier": 0 if limit.tier is None else int(limit.tier),
+                "tier": None if limit.tier is None else int(limit.tier),
+                "observed_unit": DRAWDOWN_UNIT.value,
                 "direction": "upper" if limit.direction is None else limit.direction,
                 "breached": breached,
             }
@@ -202,16 +203,9 @@ def _hwm_from_window(window: pd.DataFrame, *, initial_hwm: float | None) -> floa
 def _drawdown_limits(policy: Policy) -> tuple[PolicyLimit, ...]:
     limits = limits_for(policy, DRAWDOWN_METRICS)
     for limit in limits:
-        _positive_ratio(limit)
+        positive_ratio(limit, kind="drawdown")
         if limit.direction not in {None, "upper", "abs"}:
             raise PolicyMonitorError(
                 f"limit {limit.name!r}: drawdown direction must be 'upper' or 'abs'"
             )
     return limits
-
-
-def _positive_ratio(limit: PolicyLimit) -> float:
-    threshold = ratio_limit(limit)
-    if threshold <= 0.0:
-        raise PolicyMonitorError(f"limit {limit.name!r}: drawdown limit must be positive")
-    return threshold

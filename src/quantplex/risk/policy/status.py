@@ -6,9 +6,9 @@ The state machine uses these statuses:
 * ``restricted`` — the soft drawdown tier is reached and no halt is outstanding.
 * ``halted`` — a hard drawdown tier or a stop-loss has fired, on the halt date.
 * ``cooldown`` — a halt has fired and cooldown or recovery is still incomplete.
-* ``eligible_for_reentry`` — cooldown has elapsed and drawdown has recovered
-  through the hysteresis band, but the book is not yet fully back inside
-  the soft tier.
+* ``eligible_for_reentry`` — cooldown has elapsed, the book is no longer in a
+  hard breach, and drawdown has recovered through the hysteresis band, but
+  the book is not yet fully back inside the soft tier.
 
 Re-entry rules come from R5 limits:
 
@@ -18,9 +18,13 @@ Re-entry rules come from R5 limits:
   equal to this magnitude. The recovery band is tighter than the halt
   trigger, which is the hysteresis that prevents whipsaw.
 
-When those limits are absent, status follows the current drawdown tier
-with no cooldown. That naive rule is the one the re-entry pitfall
-example compares against.
+Fixed ``stop_loss`` alerts are evaluated against ``reference_nav``. They
+are not treated as high-water-mark drawdown tiers. Trailing stops and
+drawdown tiers use the high-water mark.
+
+When cooldown and recovery limits are absent, status follows the current
+drawdown tier with no cooldown. That naive rule is the one the re-entry
+pitfall example compares against.
 """
 
 from __future__ import annotations
@@ -36,13 +40,14 @@ from quantplex.risk.policy._support import (
     days_limit,
     history_dates,
     limits_for,
+    positive_ratio,
     ratio_limit,
     require_policy,
 )
 from quantplex.risk.policy.drawdown import drawdown_path
 from quantplex.risk.policy.errors import PolicyMonitorError
 from quantplex.risk.policy.stops import evaluate_stop_losses
-from quantplex.risk.schema.policy import Policy, PolicyLimit
+from quantplex.risk.schema.policy import Policy
 
 REENTRY_STATUSES = (
     "active",
@@ -152,16 +157,16 @@ def _step_hysteresis(
         return "active", None
     if halt_date is None:
         halt_date = stamp
+    if hard:
+        return ("halted" if stamp == halt_date else "cooldown"), stamp
     elapsed = (stamp - halt_date).days
     cooled = elapsed >= cooldown_days
     if status in {"halted", "cooldown"}:
-        if cooled and recovered:
+        if cooled and recovered and not hard:
             return "eligible_for_reentry", halt_date
         if elapsed == 0:
             return "halted", halt_date
         return "cooldown", halt_date
-    if hard:
-        return "halted", stamp
     if recovery_limit is not None and decline > recovery_limit:
         return "cooldown", halt_date
     if soft_limit is not None and decline < soft_limit and recovered:
@@ -184,20 +189,21 @@ def _reentry_rules(policy: Policy) -> tuple[int | None, float | None]:
         elif limit.metric == "reentry_recovery":
             if recovery is not None:
                 raise PolicyMonitorError("policy has more than one reentry_recovery limit")
-            recovery = _positive_ratio(limit)
+            recovery = positive_ratio(limit, kind="recovery")
     return cooldown, recovery
 
 
 def _tier_bounds(policy: Policy) -> tuple[float | None, float | None]:
+    """Return soft and hard high-water-mark decline bounds.
+
+    Fixed ``stop_loss`` limits are excluded. Those alerts are measured
+    against ``reference_nav``, not against the high-water mark.
+    """
     drawdowns = [limit for limit in policy.limits if limit.metric == "drawdown"]
+    trailing = [ratio_limit(limit) for limit in policy.limits if limit.metric == "trailing_stop"]
     if not drawdowns:
-        stops = [
-            ratio_limit(limit)
-            for limit in policy.limits
-            if limit.metric in {"stop_loss", "trailing_stop"}
-        ]
-        stop_hard = min(stops) if stops else None
-        return None, stop_hard
+        trailing_hard = min(trailing) if trailing else None
+        return None, trailing_hard
     ranked = sorted(
         drawdowns,
         key=lambda item: (1 if item.tier is None else int(item.tier), ratio_limit(item)),
@@ -205,24 +211,14 @@ def _tier_bounds(policy: Policy) -> tuple[float | None, float | None]:
     soft: float | None = ratio_limit(ranked[0])
     hard: float | None = ratio_limit(ranked[-1]) if len(ranked) > 1 else None
     if hard is None:
-        stop_limits = [
-            ratio_limit(limit)
-            for limit in policy.limits
-            if limit.metric in {"stop_loss", "trailing_stop"}
-        ]
-        if stop_limits:
-            hard = min(stop_limits)
+        if trailing:
+            hard = min(trailing)
         else:
             hard = soft
             soft = None
+    elif trailing:
+        hard = min(hard, min(trailing))
     return soft, hard
-
-
-def _positive_ratio(limit: PolicyLimit) -> float:
-    threshold = ratio_limit(limit)
-    if threshold <= 0.0:
-        raise PolicyMonitorError(f"limit {limit.name!r}: recovery limit must be positive")
-    return threshold
 
 
 def _stop_fired_on(
@@ -241,5 +237,6 @@ def _stop_fired_on(
         initial_hwm=initial_hwm,
         reference_nav=reference_nav,
         position_history=position_history,
+        allow_missing_positions=True,
     )
     return any(alert.triggered for alert in alerts)

@@ -51,13 +51,15 @@ limits:
 
 The high-water mark at `as_of` is the cumulative peak of the NAV curve from the first history date through `as_of`. An optional `initial_hwm` seeds that peak with a value observed before the window. Current drawdown is `(nav - hwm) / hwm`. The value is `0.0` at a peak and negative below the peak. The recorded unit is `decimal_return`.
 
-Policy drawdown limits are positive magnitudes, matching the textbook schema. A tier is reached when the decline from the peak, `-drawdown`, is greater than or equal to the limit. Boundary equality counts as reaching the tier. The active tier is the highest reached tier, or `0` when none has been reached.
+Policy drawdown limits are positive magnitudes, matching the textbook schema. A tier is reached when the decline from the peak, `-drawdown`, is greater than or equal to the limit. Boundary equality counts as reaching the tier: the comparison is the floating-point test `decline >= threshold`. The active tier is the highest reached tier, or `0` when none has been reached.
 
-Stop-loss metrics use the same limit fields. `trailing_stop` measures decline from the high-water mark. `stop_loss` measures decline from the first NAV in the window, or from `reference_nav` when supplied. `position_trailing_stop` and `position_stop_loss` apply the same rules per identifier and require `position_history`.
+Stop-loss metrics use the same limit fields. `trailing_stop` measures decline from the high-water mark. `stop_loss` measures decline from the first NAV in the window, or from `reference_nav` when supplied. A fixed `stop_loss` is not a high-water-mark drawdown tier. `position_trailing_stop` and `position_stop_loss` apply the same rules per identifier and require `position_history`. Position stops are evaluated only on dates where the position history exists.
 
-Concentration metrics compare absolute decimal weights. `single_name_weight` is one identifier. `issuer_weight` sums names that share an `issuer`. `counterparty_weight` and `counterparty_exposure` sum names that share a `counterparty`. A cap is breached when the share is greater than or equal to the limit.
+Concentration metrics compare absolute decimal weights. `single_name_weight` is one identifier. `issuer_weight` sums names that share an `issuer`. `counterparty_weight` and `counterparty_exposure` sum names that share a `counterparty`. When holdings omit `weight`, each weight is `market_value / sum(abs(market_value))`. Grouped shares sum `abs(weight)`. A grouping column is required only when the policy has a rule for that metric. A cap is breached when the share is greater than or equal to the limit.
 
-Every output records `policy_version` and `policy_checksum`. Breach and evidence tables carry `quantplex_units` and a `RunRecord`. Caller-supplied `input_hashes` that collide with the reserved keys `history`, `policy`, `holdings`, or `position_history` are rejected.
+Unknown metric names are rejected. Breach tables keep a per-row `limit_unit` and `observed_unit`. Table-level `quantplex_units` omit the heterogeneous value columns `observed`, `threshold`, `decline`, and `limit_value`.
+
+Every output records `policy_version`, `policy_checksum`, `initial_hwm`, and the resolved `reference_nav`. Breach and evidence tables carry `quantplex_units` and a `RunRecord`. Caller-supplied `input_hashes` that collide with the reserved keys `history`, `policy`, `holdings`, or `position_history` are rejected. Holdings hashes are independent of row order.
 
 Empty, unsorted, or duplicate-date histories are rejected. Non-positive NAVs and NaN or infinite values are rejected. `as_of` before the history start is rejected.
 
@@ -72,6 +74,17 @@ Cooldown and recovery limits prevent an immediate return to `active`:
 - `metric: reentry_recovery`, ratio unit — decline must recover to this tighter band.
 
 When those limits are absent, status follows the current drawdown tier with no cooldown.
+
+| From | Condition | To |
+| --- | --- | --- |
+| `active` / `restricted` | hard drawdown tier or stop-loss | `halted` |
+| `active` | soft drawdown tier | `restricted` |
+| `halted` / `cooldown` | still in a hard breach | `halted` or `cooldown`, and `halt_date` resets |
+| `halted` / `cooldown` | cooldown elapsed, recovered, and not in a hard breach | `eligible_for_reentry` |
+| `eligible_for_reentry` | recovered through the soft tier | `active` |
+| `eligible_for_reentry` | decline back through the recovery band | `cooldown` |
+
+A transition to `eligible_for_reentry` requires that the book is no longer in a hard breach.
 
 (policy-reentry-whipsaw)=
 ## Pitfall: re-entry whipsaw

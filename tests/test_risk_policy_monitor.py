@@ -388,3 +388,281 @@ def test_monitor_public_names_stay_read_only() -> None:
     assert "evaluate_policy" in policy.__all__
     assert not hasattr(policy, "target_weights")
     assert not hasattr(policy, "generate_orders")
+
+
+SINGLE_NAME_POLICY = """\
+schema_version: 1
+policy_version: "2026-01-15"
+effective_date: 2026-01-15
+limits:
+  - name: single_name_cap
+    metric: single_name_weight
+    value: 0.10
+    unit: decimal
+"""
+
+COUNTERPARTY_POLICY = """\
+schema_version: 1
+policy_version: "2026-01-15"
+effective_date: 2026-01-15
+limits:
+  - name: counterparty_cap
+    metric: counterparty_weight
+    value: 0.30
+    unit: decimal
+"""
+
+ISSUER_POLICY = """\
+schema_version: 1
+policy_version: "2026-01-15"
+effective_date: 2026-01-15
+limits:
+  - name: issuer_cap
+    metric: issuer_weight
+    value: 0.25
+    unit: decimal
+"""
+
+FIXED_STOP_POLICY = """\
+schema_version: 1
+policy_version: "2026-01-15"
+effective_date: 2026-01-15
+limits:
+  - name: stop_loss
+    metric: stop_loss
+    value: 0.05
+    unit: decimal
+"""
+
+COOLDOWN_ONLY_POLICY = """\
+schema_version: 1
+policy_version: "2026-01-15"
+effective_date: 2026-01-15
+limits:
+  - name: drawdown_hard
+    metric: drawdown
+    value: 0.10
+    unit: decimal
+    tier: 1
+  - name: reentry_cooldown
+    metric: reentry_cooldown
+    value: 3
+    unit: days
+"""
+
+MIXED_UNIT_POLICY = """\
+schema_version: 1
+policy_version: "2026-01-15"
+effective_date: 2026-01-15
+limits:
+  - name: drawdown_soft
+    metric: drawdown
+    value: 5.0
+    unit: percent
+    tier: 1
+  - name: single_name_cap
+    metric: single_name_weight
+    value: 1000.0
+    unit: bps
+"""
+
+UNKNOWN_METRIC_POLICY = """\
+schema_version: 1
+policy_version: "2026-01-15"
+effective_date: 2026-01-15
+limits:
+  - name: drawdown_soft
+    metric: drawdow
+    value: 0.05
+    unit: decimal
+    tier: 1
+"""
+
+POSITION_STOP_POLICY = """\
+schema_version: 1
+policy_version: "2026-01-15"
+effective_date: 2026-01-15
+limits:
+  - name: position_trailing_stop
+    metric: position_trailing_stop
+    value: 0.08
+    unit: decimal
+"""
+
+
+def test_single_name_policy_does_not_require_issuer_or_counterparty() -> None:
+    import pandas as pd
+
+    policy = _policy().load_policy_yaml(SINGLE_NAME_POLICY)
+    holdings = pd.DataFrame(
+        {"weight": [0.12, 0.08]},
+        index=pd.Index(["NAME-A", "NAME-B"], name="identifier"),
+    )
+    result = _evaluate(_history([100.0, 99.0]), policy, holdings=holdings)
+    assert "single_name_cap" in set(result.breaches["limit_name"].tolist())
+    rows = _policy().evaluate_concentration(holdings, policy, as_of=result.state.as_of)
+    assert {row.subject for row in rows} == {"NAME-A", "NAME-B"}
+
+
+def test_counterparty_policy_does_not_require_issuer() -> None:
+    import pandas as pd
+
+    policy = _policy().load_policy_yaml(COUNTERPARTY_POLICY)
+    holdings = pd.DataFrame(
+        {"weight": [0.20, 0.15], "counterparty": ["CP-A", "CP-A"]},
+        index=pd.Index(["NAME-A", "NAME-B"], name="identifier"),
+    )
+    result = _evaluate(_history([100.0, 99.0]), policy, holdings=holdings)
+    assert "counterparty_cap" in set(result.breaches["limit_name"].tolist())
+
+
+def test_issuer_policy_does_not_require_counterparty() -> None:
+    import pandas as pd
+
+    policy = _policy().load_policy_yaml(ISSUER_POLICY)
+    holdings = pd.DataFrame(
+        {"weight": [0.20, 0.10], "issuer": ["ISS-A", "ISS-A"]},
+        index=pd.Index(["NAME-A", "NAME-B"], name="identifier"),
+    )
+    result = _evaluate(_history([100.0, 99.0]), policy, holdings=holdings)
+    assert "issuer_cap" in set(result.breaches["limit_name"].tolist())
+
+
+def test_fixed_stop_loss_is_not_trailing_hwm_drawdown() -> None:
+    policy = _policy().load_policy_yaml(FIXED_STOP_POLICY)
+    history = _history([100.0, 120.0, 114.0])
+    alerts = _policy().evaluate_stop_losses(history, policy, as_of=history.index[-1])
+    assert len(alerts) == 1
+    assert alerts[0].triggered is False
+    result = _evaluate(history, policy)
+    assert result.state.reentry_status == "active"
+    assert result.breaches.shape[0] == 0
+    assert result.state.drawdown == pytest.approx((114.0 - 120.0) / 120.0)
+
+
+def test_cooldown_does_not_reenter_while_hard_breach_continues() -> None:
+    policy = _policy().load_policy_yaml(COOLDOWN_ONLY_POLICY)
+    navs = [100.0] + [80.0] * 9
+    history = _history(navs)
+    statuses = [
+        _evaluate(history.iloc[: offset + 1], policy).state.reentry_status
+        for offset in range(len(history))
+    ]
+    assert statuses[0] == "active"
+    assert all(status in {"halted", "cooldown"} for status in statuses[1:])
+    assert "eligible_for_reentry" not in statuses
+
+
+def test_run_record_captures_initial_hwm_and_reference_nav() -> None:
+    policy = _policy().load_policy_yaml(FIXED_STOP_POLICY)
+    history = _history([100.0, 99.0])
+    supplied = _evaluate(history, policy, initial_hwm=110.0, reference_nav=105.0)
+    assert supplied.run.parameters["initial_hwm"] == 110.0
+    assert supplied.run.parameters["reference_nav"] == 105.0
+    defaulted = _evaluate(history, policy)
+    assert defaulted.run.parameters["initial_hwm"] is None
+    assert defaulted.run.parameters["reference_nav"] == 100.0
+
+
+def test_mixed_unit_breach_table_does_not_claim_one_value_unit() -> None:
+    import pandas as pd
+
+    policy = _policy().load_policy_yaml(MIXED_UNIT_POLICY)
+    holdings = pd.DataFrame(
+        {"weight": [0.12, 0.08]},
+        index=pd.Index(["NAME-A", "NAME-B"], name="identifier"),
+    )
+    result = _evaluate(_history([100.0, 94.0]), policy, holdings=holdings)
+    units = result.breaches.attrs["quantplex_units"]
+    assert "observed" not in units
+    assert "threshold" not in units
+    assert "limit_value" not in units
+    assert units["limit_unit"] == "label"
+    assert units["observed_unit"] == "label"
+    observed_units = set(result.breaches["observed_unit"].tolist())
+    assert observed_units == {"decimal_return", "weight"}
+    assert set(result.breaches["limit_unit"].tolist()) == {"percent", "bps"}
+
+
+def test_unknown_metric_is_rejected() -> None:
+    policy = _policy().load_policy_yaml(UNKNOWN_METRIC_POLICY)
+    with pytest.raises(_policy().PolicyMonitorError, match="unknown policy metric"):
+        _evaluate(_history([100.0, 99.0]), policy)
+
+
+def test_late_starting_position_history_does_not_crash_replay() -> None:
+    import pandas as pd
+
+    policy = _policy().load_policy_yaml(POSITION_STOP_POLICY)
+    history = _history([100.0, 99.0, 98.0, 97.0])
+    positions = pd.DataFrame(
+        {"NAME-A": [50.0, 49.0]},
+        index=history.index[2:],
+    )
+    result = _evaluate(history, policy, position_history=positions)
+    assert result.state.as_of == history.index[-1]
+    early = _policy().evaluate_reentry_status(
+        history,
+        policy,
+        as_of=history.index[0],
+        position_history=positions,
+    )
+    assert early.status == "active"
+
+
+def test_deeper_hard_breach_resets_halt_date_during_cooldown() -> None:
+    policy = _policy().load_policy_yaml(COOLDOWN_ONLY_POLICY)
+    history = _history([100.0, 89.0, 88.0, 80.0, 80.0])
+    first = _evaluate(history.iloc[:2], policy)
+    assert first.state.reentry_status == "halted"
+    assert first.state.halt_date == history.index[1]
+    deeper = _evaluate(history.iloc[:4], policy)
+    assert deeper.state.reentry_status == "cooldown"
+    assert deeper.state.halt_date == history.index[3]
+
+
+def test_naive_intraday_timestamp_is_rejected() -> None:
+    import pandas as pd
+
+    history = pd.DataFrame(
+        {"nav": [100.0, 99.0]},
+        index=pd.DatetimeIndex(["2026-02-01 10:00:00", "2026-02-02 10:00:00"], name="date"),
+    )
+    with pytest.raises(Exception, match="timezone-aware"):
+        _policy().high_water_mark(history, as_of=date(2026, 2, 2))
+
+
+def test_holdings_hash_is_row_order_invariant() -> None:
+    import pandas as pd
+
+    policy = _policy().load_policy_yaml(SINGLE_NAME_POLICY)
+    history = _history([100.0, 99.0])
+    holdings = pd.DataFrame(
+        {"weight": [0.12, 0.08]},
+        index=pd.Index(["NAME-A", "NAME-B"], name="identifier"),
+    )
+    first = _evaluate(history, policy, holdings=holdings)
+    second = _evaluate(history, policy, holdings=holdings.iloc[::-1])
+    assert first.run.input_hashes["holdings"] == second.run.input_hashes["holdings"]
+    assert first.run.record_hash == second.run.record_hash
+
+
+def test_state_as_of_matches_run_as_of() -> None:
+    policy = _policy().load_policy_yaml(TEXTBOOK_POLICY)
+    history = _history([100.0, 99.0, 98.0])
+    as_of = date(2026, 2, 10)
+    result = _evaluate(history, policy, as_of=as_of, holdings=_holdings(name_a=0.09))
+    assert result.state.as_of == as_of
+    assert result.run.as_of == as_of.isoformat()
+
+
+def test_untiered_limit_records_missing_tier() -> None:
+    policy = _policy().load_policy_yaml(SINGLE_NAME_POLICY)
+    import pandas as pd
+
+    holdings = pd.DataFrame(
+        {"weight": [0.12, 0.08]},
+        index=pd.Index(["NAME-A", "NAME-B"], name="identifier"),
+    )
+    result = _evaluate(_history([100.0, 99.0]), policy, holdings=holdings)
+    assert result.breaches["tier"].isna().all()

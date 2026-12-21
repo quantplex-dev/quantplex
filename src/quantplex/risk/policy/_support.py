@@ -63,7 +63,24 @@ def require_policy(policy: object) -> Policy:
     if not isinstance(policy, Policy):
         raise PolicyMonitorError("policy must be a validated Policy")
     policy.verify()
+    require_known_metrics(policy)
     return policy
+
+
+def require_known_metrics(policy: Policy) -> None:
+    """Reject unknown or misspelled monitoring metric names."""
+    unknown = sorted({limit.metric for limit in policy.limits if limit.metric not in KNOWN_METRICS})
+    if unknown:
+        joined = ", ".join(repr(name) for name in unknown)
+        raise PolicyMonitorError(f"unknown policy metric {joined}")
+
+
+def positive_ratio(limit: PolicyLimit, *, kind: str) -> float:
+    """Return a positive decimal ratio for ``limit``."""
+    threshold = ratio_limit(limit)
+    if threshold <= 0.0:
+        raise PolicyMonitorError(f"limit {limit.name!r}: {kind} limit must be positive")
+    return threshold
 
 
 def require_finite_positive(value: object, *, label: str) -> float:
@@ -139,8 +156,14 @@ def canonical_nav_history(history: object, *, as_of: object) -> pd.DataFrame:
     return sliced
 
 
-def canonical_position_history(history: object, *, as_of: object) -> pd.DataFrame:
-    """Validate a wide position-value history and slice it to ``as_of``."""
+def canonical_position_history(
+    history: object, *, as_of: object, allow_before_start: bool = False
+) -> pd.DataFrame | None:
+    """Validate a wide position-value history and slice it to ``as_of``.
+
+    When ``allow_before_start`` is true and ``as_of`` precedes the first
+    position date, return ``None`` so a NAV replay can continue.
+    """
     as_of_value = _require_as_of(as_of)
     frame = _require_frame(history, label="position_history")
     if frame.shape[0] == 0:
@@ -165,6 +188,8 @@ def canonical_position_history(history: object, *, as_of: object) -> pd.DataFram
     canonical = pd.DataFrame(data, index=pd.Index(labels, name="date"))
     sliced = _slice_history(canonical, as_of_value)
     if sliced.shape[0] == 0:
+        if allow_before_start:
+            return None
         raise PolicyMonitorError("as_of is before the position_history start")
     return sliced
 
@@ -186,16 +211,13 @@ def canonical_holdings(holdings: object) -> pd.DataFrame:
     if len(identifiers) != len(set(identifiers)):
         raise PolicyMonitorError("holdings identifiers must be unique")
     weights = _holding_weights(table)
-    issuers = _optional_labels(table, "issuer", identifiers)
-    counterparties = _optional_labels(table, "counterparty", identifiers)
-    return pd.DataFrame(
-        {
-            "weight": weights,
-            "issuer": issuers,
-            "counterparty": counterparties,
-        },
-        index=pd.Index(identifiers, name="identifier"),
-    )
+    payload: dict[str, object] = {"weight": weights}
+    if "issuer" in table.columns:
+        payload["issuer"] = _optional_labels(table, "issuer", identifiers)
+    if "counterparty" in table.columns:
+        payload["counterparty"] = _optional_labels(table, "counterparty", identifiers)
+    canonical = pd.DataFrame(payload, index=pd.Index(identifiers, name="identifier"))
+    return canonical.sort_index()
 
 
 def history_dates(history: pd.DataFrame) -> list[date]:
@@ -242,6 +264,8 @@ def attach_monitor_record(
     input_hashes: Mapping[str, str],
     as_of: object,
     policy: Policy,
+    initial_hwm: float | None = None,
+    reference_nav: float | None = None,
 ) -> tuple[pd.DataFrame, RunRecord]:
     """Attach units and a run record that stores the policy checksum."""
     prepared = copy_frame(table)
@@ -249,7 +273,12 @@ def attach_monitor_record(
     record = RunRecord.build(
         prepared,
         timestamp=require_utc_timestamp(timestamp),
-        parameters=_record_parameters(parameters, policy),
+        parameters=_record_parameters(
+            parameters,
+            policy,
+            initial_hwm=initial_hwm,
+            reference_nav=reference_nav,
+        ),
         input_hashes=input_hashes,
         as_of=snapshot_as_of(normalize_as_of(as_of)),
         contract="table",
@@ -267,15 +296,24 @@ def hash_monitor_table(table: pd.DataFrame) -> str:
 def empty_table(columns: Sequence[str], dtypes: Mapping[str, str]) -> pd.DataFrame:
     """Return a 0-row table with stable dtypes."""
     data = {name: pd.Series(dtype=dtypes[name]) for name in columns}
-    return pd.DataFrame(data)
+    table = pd.DataFrame(data)
+    return table
 
 
-def _record_parameters(parameters: Mapping[str, Any], policy: Policy) -> dict[str, Any]:
+def _record_parameters(
+    parameters: Mapping[str, Any],
+    policy: Policy,
+    *,
+    initial_hwm: float | None,
+    reference_nav: float | None,
+) -> dict[str, Any]:
     merged = dict(parameters)
     merged["policy_version"] = policy.policy_version
     merged["policy_checksum"] = policy.checksum
     merged["drawdown_convention"] = "(nav - hwm) / hwm"
     merged["drawdown_unit"] = Unit.DECIMAL_RETURN.value
+    merged["initial_hwm"] = initial_hwm
+    merged["reference_nav"] = reference_nav
     return merged
 
 
@@ -323,10 +361,12 @@ def _canonical_history_index(index: pd.Index) -> tuple[str, list[object]]:
 
 def _canonical_history_label(value: object) -> tuple[str, object]:
     if isinstance(value, pd.Timestamp):
-        if value.tz is not None:
-            utc = value.tz_convert("UTC")
-            return "timestamp", utc
-        return "date", value.date()
+        if value.tz is None:
+            raise NaiveTimestampError("history timestamp must be timezone-aware")
+        utc = value.tz_convert("UTC")
+        if int(utc.nanosecond) != 0:
+            raise PolicyMonitorError("history timestamp must not carry non-zero nanoseconds")
+        return "timestamp", utc
     if isinstance(value, datetime):
         if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
             raise NaiveTimestampError("history timestamp must be timezone-aware")
@@ -421,21 +461,32 @@ def _holding_weights(table: pd.DataFrame) -> list[float]:
         _require_finite(value, label="holdings market_value")
         for value in table["market_value"].tolist()
     ]
-    total = sum(values)
-    if total == 0.0:
-        raise PolicyMonitorError("holdings market_value must not sum to zero")
-    return [value / total for value in values]
+    gross = sum(abs(value) for value in values)
+    if gross == 0.0:
+        raise PolicyMonitorError("holdings market_value must not have zero gross exposure")
+    return [value / gross for value in values]
 
 
-def _optional_labels(table: pd.DataFrame, column: str, identifiers: Sequence[str]) -> list[str]:
+def _optional_labels(
+    table: pd.DataFrame, column: str, identifiers: Sequence[str]
+) -> list[str | None]:
     if column not in table.columns:
-        return [""] * len(identifiers)
-    labels: list[str] = []
+        return [None] * len(identifiers)
+    labels: list[str | None] = []
     for value in table[column].tolist():
-        if value is None or (isinstance(value, float) and math.isnan(value)):
-            labels.append("")
-            continue
+        if _is_missing_label(value):
+            raise PolicyMonitorError(f"holdings {column} labels must be non-blank strings")
         if not isinstance(value, str) or not value.strip():
             raise PolicyMonitorError(f"holdings {column} labels must be non-blank strings")
         labels.append(value)
     return labels
+
+
+def _is_missing_label(value: object) -> bool:
+    if value is None:
+        return True
+    try:
+        missing = pd.isna(value)
+    except (TypeError, ValueError):
+        return False
+    return bool(missing) if isinstance(missing, (bool, int)) else False

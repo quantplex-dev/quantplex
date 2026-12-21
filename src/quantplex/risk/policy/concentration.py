@@ -8,9 +8,14 @@ Recognised R5 metrics:
   weights that share a ``counterparty``.
 
 A limit is breached when the exposure share is greater than or equal to
-the converted decimal cap. Boundary equality counts as a breach. The
+the converted decimal cap. Boundary equality counts as a breach: the
+comparison is the floating-point test ``exposure >= threshold``. The
 report lists every subject, not only the names that breach, so the
 evidence table shows the data behind each comparison.
+
+When holdings supply ``market_value`` and omit ``weight``, the weight of
+each row is ``market_value / sum(abs(market_value))``. Issuer and
+counterparty shares sum ``abs(weight)``.
 """
 
 from __future__ import annotations
@@ -23,7 +28,7 @@ from quantplex.risk.policy._support import (
     CONCENTRATION_METRICS,
     canonical_holdings,
     limits_for,
-    ratio_limit,
+    positive_ratio,
     require_policy,
 )
 from quantplex.risk.policy.errors import PolicyMonitorError
@@ -69,7 +74,7 @@ def evaluate_concentration(
     table = canonical_holdings(holdings)
     rows: list[ConcentrationRow] = []
     for limit in limits:
-        threshold = _positive_ratio(limit)
+        threshold = positive_ratio(limit, kind="concentration")
         shares = _shares_for(limit, table)
         for subject, exposure in shares:
             rows.append(
@@ -104,7 +109,8 @@ def concentration_limit_rows(
                 "decline": 0.0,
                 "limit_value": float(limit.value),
                 "limit_unit": limit.unit,
-                "tier": 0 if limit.tier is None else int(limit.tier),
+                "tier": None if limit.tier is None else int(limit.tier),
+                "observed_unit": CONCENTRATION_UNIT.value,
                 "direction": "upper" if limit.direction is None else limit.direction,
                 "breached": row.breached,
             }
@@ -115,19 +121,12 @@ def concentration_limit_rows(
 def _concentration_limits(policy: Policy) -> tuple[PolicyLimit, ...]:
     limits = limits_for(policy, CONCENTRATION_METRICS)
     for limit in limits:
-        _positive_ratio(limit)
+        positive_ratio(limit, kind="concentration")
         if limit.direction not in {None, "upper", "abs"}:
             raise PolicyMonitorError(
                 f"limit {limit.name!r}: concentration direction must be 'upper' or 'abs'"
             )
     return limits
-
-
-def _positive_ratio(limit: PolicyLimit) -> float:
-    threshold = ratio_limit(limit)
-    if threshold <= 0.0:
-        raise PolicyMonitorError(f"limit {limit.name!r}: concentration limit must be positive")
-    return threshold
 
 
 def _shares_for(limit: PolicyLimit, table: pd.DataFrame) -> list[tuple[str, float]]:
@@ -138,15 +137,19 @@ def _shares_for(limit: PolicyLimit, table: pd.DataFrame) -> list[tuple[str, floa
         ]
         return sorted(pairs, key=lambda item: item[0])
     column = "issuer" if limit.metric == "issuer_weight" else "counterparty"
+    if column not in table.columns:
+        raise PolicyMonitorError(
+            f"holdings must include {column!r} labels for metric {limit.metric!r}"
+        )
     grouped: dict[str, float] = {}
     for identifier, weight, label in zip(
         table.index, table["weight"].tolist(), table[column].tolist(), strict=True
     ):
-        subject = str(label) if str(label) else ""
-        if not subject:
+        if label is None or not str(label).strip():
             raise PolicyMonitorError(
                 f"holdings must include {column!r} labels for metric {limit.metric!r}"
             )
+        subject = str(label)
         grouped[subject] = grouped.get(subject, 0.0) + abs(float(weight))
         del identifier
     return sorted(grouped.items(), key=lambda item: item[0])

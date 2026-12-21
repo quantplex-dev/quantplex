@@ -20,6 +20,7 @@ import pandas as pd
 
 from quantplex.risk.policy._support import (
     CONCENTRATION_METRICS,
+    as_of_date,
     attach_monitor_record,
     canonical_holdings,
     canonical_nav_history,
@@ -43,7 +44,11 @@ from quantplex.risk.policy.drawdown import (
 )
 from quantplex.risk.policy.errors import PolicyMonitorError
 from quantplex.risk.policy.status import ReentrySnapshot, evaluate_reentry_status
-from quantplex.risk.policy.stops import evaluate_stop_losses, stop_limit_rows
+from quantplex.risk.policy.stops import (
+    evaluate_stop_losses,
+    fixed_reference_nav,
+    stop_limit_rows,
+)
 from quantplex.risk.schema.errors import MixedTimezoneError
 from quantplex.risk.schema.policy import Policy
 from quantplex.risk.schema.provenance import RunRecord, hash_table
@@ -60,6 +65,7 @@ BREACH_COLUMNS = (
     "limit_unit",
     "tier",
     "direction",
+    "observed_unit",
     "breached",
 )
 EVIDENCE_COLUMNS = (
@@ -84,8 +90,9 @@ _BREACH_DTYPES = {
     "decline": "float64",
     "limit_value": "float64",
     "limit_unit": "string",
-    "tier": "int64",
+    "tier": "Int64",
     "direction": "string",
+    "observed_unit": "string",
     "breached": "bool",
 }
 _EVIDENCE_DTYPES = {
@@ -105,12 +112,8 @@ _BREACH_UNITS = {
     "limit_name": "label",
     "metric": "label",
     "subject": "label",
-    "observed": "decimal_return",
-    "threshold": "decimal_return",
-    "decline": "decimal_return",
-    "limit_value": "decimal_return",
     "limit_unit": "label",
-    "tier": "label",
+    "observed_unit": "label",
     "direction": "label",
 }
 _EVIDENCE_UNITS = {
@@ -122,8 +125,6 @@ _EVIDENCE_UNITS = {
     "nav": "currency_amount",
     "hwm": "currency_amount",
     "drawdown": "decimal_return",
-    "observed": "decimal_return",
-    "threshold": "decimal_return",
     "detail": "label",
 }
 
@@ -255,6 +256,7 @@ def evaluate_policy(
     checked = require_policy(policy)
     _require_effective(checked, as_of)
     window = canonical_nav_history(history, as_of=as_of)
+    resolved_reference = fixed_reference_nav(history, as_of=as_of, reference_nav=reference_nav)
     snapshot = evaluate_drawdown_tiers(history, checked, as_of=as_of, initial_hwm=initial_hwm)
     stops = evaluate_stop_losses(
         history,
@@ -276,7 +278,16 @@ def evaluate_policy(
         holdings_table = canonical_holdings(holdings)
     position_table = None
     if position_history is not None:
-        position_table = canonical_position_history(position_history, as_of=as_of)
+        position_table = canonical_position_history(
+            position_history,
+            as_of=as_of,
+            allow_before_start=True,
+        )
+        if position_table is None:
+            position_table = canonical_position_history(
+                position_history,
+                as_of=position_history.index[-1],
+            )
     reentry = evaluate_reentry_status(
         history,
         checked,
@@ -315,6 +326,8 @@ def evaluate_policy(
         input_hashes=hashes,
         as_of=as_of,
         policy=checked,
+        initial_hwm=initial_hwm,
+        reference_nav=resolved_reference,
     )
     attached_evidence, _ = attach_monitor_record(
         evidence,
@@ -324,9 +337,11 @@ def evaluate_policy(
         input_hashes=hashes,
         as_of=as_of,
         policy=checked,
+        initial_hwm=initial_hwm,
+        reference_nav=resolved_reference,
     )
     state = PolicyState(
-        as_of=snapshot.as_of,
+        as_of=as_of_date(as_of),
         nav=snapshot.nav,
         hwm=snapshot.hwm,
         drawdown=snapshot.drawdown,
@@ -376,7 +391,10 @@ def _rows_to_table(
         return table
     table = pd.DataFrame(rows, columns=list(columns))
     for name, dtype in dtypes.items():
-        table[name] = table[name].astype(cast(Any, dtype))
+        if dtype == "Int64":
+            table[name] = pd.array(table[name].tolist(), dtype="Int64")
+        else:
+            table[name] = table[name].astype(cast(Any, dtype))
     table.index = pd.RangeIndex(len(table))
     return table
 
@@ -420,7 +438,8 @@ def _evidence_table(
                 "observed": row["observed"],
                 "threshold": row["threshold"],
                 "detail": (
-                    f"breached={row['breached']}; unit={row['limit_unit']}; tier={row['tier']}"
+                    f"breached={row['breached']}; unit={row['limit_unit']}; "
+                    f"observed_unit={row['observed_unit']}; tier={row['tier']}"
                 ),
             }
         )
