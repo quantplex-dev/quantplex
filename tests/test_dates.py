@@ -54,3 +54,40 @@ def test_bus_252_requires_weekend_calendar() -> None:
         calendar="WEEKEND",
     )
     assert tenor == 5 / 252
+
+
+def test_act_360_and_act_365_25() -> None:
+    start = date(2026, 1, 15)
+    end = date(2027, 1, 15)
+    assert year_fraction(start, end, day_count="ACT/360", calendar=None) == 365 / 360
+    assert year_fraction(start, end, day_count="ACT/365.25", calendar=None) == 365 / 365.25
+
+
+def test_thirty_360_bond_basis_and_act_act() -> None:
+    assert (
+        year_fraction(
+            date(2026, 1, 15),
+            date(2026, 7, 15),
+            day_count="30/360",
+            calendar=None,
+        )
+        == 180 / 360
+    )
+    assert (
+        year_fraction(
+            date(2026, 1, 31),
+            date(2026, 3, 31),
+            day_count="30/360",
+            calendar=None,
+        )
+        == 60 / 360
+    )
+    assert (
+        year_fraction(
+            date(2026, 1, 15),
+            date(2027, 1, 15),
+            day_count="ACT/ACT",
+            calendar=None,
+        )
+        == 1.0
+    )

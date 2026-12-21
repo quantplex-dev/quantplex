@@ -37,10 +37,16 @@ b = r - q - \text{borrow\_cost}.
 
 `contract_multiplier` scales the per-unit model price to a contract price.
 
+`sigma = 0` is rejected on purpose. A zero volatility makes the Black-Scholes density vanish. Use `time_to_expiry = 0` when the required value is intrinsic value.
+
 (derivatives-greeks)=
 ## Greek units
 
-Delta and gamma are per 1 unit of underlying price. Vega and rho are either per `1.00` absolute change in volatility or rate, or per `0.01` (one percent). Theta is per year, per calendar day (annual theta divided by 365), or per trading day (annual theta divided by 252).
+Delta and gamma are per 1 unit of underlying price. Vega and rho are either per `1.00` absolute change in volatility or rate, or per `0.01` (one percent). Theta is per year, per calendar day, or per trading day.
+
+When valuation and expiry dates are used, a calendar-day theta divides annual theta by the day-count year length: `360` for `ACT/360` and `30/360`, `365` for `ACT/365` and `ACT/365F`, and `365.25` for `ACT/365.25` and `ACT/ACT`. `BUS/252` with `theta_period="calendar_day"` raises `DerivativesError`. A trading-day theta always divides by `252`. When only `time_to_expiry` is supplied, a calendar-day theta divides by `365`. The divisor used is recorded in `RunRecord.parameters`.
+
+At `T = 0` and `S = K`, call delta is `0.5` and put delta is `-0.5`, the continuous limit as `T` approaches 0 from above.
 
 `vega_scale`, `rho_scale`, and `theta_period` are required keyword-only arguments with no default. Omitting one raises `TypeError`. Output columns record the selected unit on `TableSpec`, in `quantplex_units`, and in `RunRecord.parameters`.
 
@@ -49,7 +55,7 @@ Theta is the calendar-time derivative: the change in value as time passes.
 (derivatives-iv)=
 ## Implied volatility
 
-The solver is safeguarded Newton with a Brent fallback. Failure modes are explicit:
+The solver is safeguarded Newton with a Brent fallback. The upper volatility bracket expands geometrically until the root is bracketed or `sigma * sqrt(T)` reaches `40`. Convergence requires a price residual of at most `1e-14` and a volatility residual of at most `1e-10 * max(sigma, 1e-4)`. If vega is below `price_tol / sigma_tol`, the solver returns `near_zero_vega` rather than a volatility that cannot be resolved to that tolerance. Those limits are recorded in `RunRecord.parameters`. Failure modes are explicit:
 
 * `price_outside_bounds` — the price is outside the European no-arbitrage bounds;
 * `near_zero_vega` — vega is too small to invert the price;
@@ -76,7 +82,7 @@ Borrow cost is mapped onto QuantLib by adding `borrow_cost` to the continuous di
 (derivatives-pitfall)=
 ## Pitfall: Greek units
 
-A vega quoted per 1% is one hundredth of a vega quoted per 1.00. A theta quoted per calendar day is the annual theta divided by 365. Mixing those units changes a reported Greek by 100 or by 365, and a library that silently picks a default hides the mix-up.
+A vega quoted per 1% is one hundredth of a vega quoted per 1.00. A theta quoted per calendar day is the annual theta divided by the day-count year length, which is 365 when only `time_to_expiry` is supplied. Mixing those units changes a reported Greek by 100 or by about 365, and a library that silently picks a default hides the mix-up.
 
 The figures below are from `examples/pitfalls/options_greek_units.py`. The test suite runs that script.
 

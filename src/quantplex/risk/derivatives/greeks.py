@@ -22,14 +22,19 @@ from quantplex.risk.derivatives._common import (
     attach_output_record,
     cost_of_carry,
     hash_mapping,
+    iso_date,
+    library_input_hashes,
     norm_cdf,
     norm_pdf,
     parse_option_type,
     parse_rho_scale,
     parse_theta_period,
     parse_vega_scale,
+    require_as_of_on_or_after_valuation,
+    require_derivatives_on_missing,
     require_european,
     require_finite_number,
+    require_model_domain,
     require_numeric_cell,
     require_parameters,
     require_positive_number,
@@ -39,13 +44,14 @@ from quantplex.risk.derivatives._common import (
     scale_theta,
     scale_vega,
     stamp_units,
+    theta_day_divisor,
     theta_unit,
     vega_unit,
 )
 from quantplex.risk.derivatives.bsm import model_price
 from quantplex.risk.derivatives.contracts import OPTION_CONTRACTS_SPEC, canonicalize_contracts
 from quantplex.risk.schema.provenance import hash_table
-from quantplex.risk.schema.tables import ColumnSpec, TableSpec, Unit, check_on_missing
+from quantplex.risk.schema.tables import ColumnSpec, TableSpec, Unit
 
 
 @dataclass(frozen=True)
@@ -78,9 +84,9 @@ def european_greeks(
     dividend_yield: float,
     borrow_cost: float,
     contract_multiplier: float,
-    vega_scale: str,
-    rho_scale: str,
-    theta_period: str,
+    vega_scale: Literal["1.00", "0.01"],
+    rho_scale: Literal["1.00", "0.01"],
+    theta_period: Literal["year", "calendar_day", "trading_day"],
     valuation_date: object | None = None,
     expiry: object | None = None,
     day_count: str | None = None,
@@ -104,7 +110,7 @@ def european_greeks(
     dividend = require_finite_number(dividend_yield, label="dividend_yield")
     borrow = require_finite_number(borrow_cost, label="borrow_cost")
     multiplier = require_positive_number(contract_multiplier, label="contract_multiplier")
-    tenor, _recorded = resolve_time_to_expiry(
+    tenor, recorded = resolve_time_to_expiry(
         valuation_date=valuation_date,
         expiry=expiry,
         day_count=day_count,
@@ -113,6 +119,8 @@ def european_greeks(
         expiry_supplied=expiry is not None,
         calendar_supplied=calendar is not UNSET,
     )
+    recorded_day_count = recorded["day_count"]
+    day_count_name = recorded_day_count if isinstance(recorded_day_count, str) else None
     raw = analytic_greeks(
         option_type=kind,
         spot=spot_value,
@@ -128,7 +136,8 @@ def european_greeks(
         gamma=raw["gamma"] * multiplier,
         vega=scale_vega(raw["vega"], vega_scale=vega_choice) * multiplier,
         rho=scale_rho(raw["rho"], rho_scale=rho_choice) * multiplier,
-        theta=scale_theta(raw["theta"], theta_period=theta_choice) * multiplier,
+        theta=scale_theta(raw["theta"], theta_period=theta_choice, day_count=day_count_name)
+        * multiplier,
         vega_scale=vega_choice,
         rho_scale=rho_choice,
         theta_period=theta_choice,
@@ -151,10 +160,26 @@ def analytic_greeks(
     kind = parse_option_type(option_type)
     if time_to_expiry == 0.0:
         if kind == "call":
-            delta = 1.0 if spot > strike else 0.0
+            if spot > strike:
+                delta = 1.0
+            elif spot < strike:
+                delta = 0.0
+            else:
+                delta = 0.5
+        elif spot < strike:
+            delta = -1.0
+        elif spot > strike:
+            delta = 0.0
         else:
-            delta = -1.0 if spot < strike else 0.0
+            delta = -0.5
         return {"delta": delta, "gamma": 0.0, "vega": 0.0, "rho": 0.0, "theta": 0.0}
+    require_model_domain(
+        volatility=volatility,
+        risk_free_rate=risk_free_rate,
+        dividend_yield=dividend_yield,
+        borrow_cost=borrow_cost,
+        time_to_expiry=time_to_expiry,
+    )
     carry = cost_of_carry(
         risk_free_rate=risk_free_rate,
         dividend_yield=dividend_yield,
@@ -200,9 +225,9 @@ def bump_and_reprice_greeks(
     dividend_yield: float,
     borrow_cost: float,
     contract_multiplier: float,
-    vega_scale: str,
-    rho_scale: str,
-    theta_period: str,
+    vega_scale: Literal["1.00", "0.01"],
+    rho_scale: Literal["1.00", "0.01"],
+    theta_period: Literal["year", "calendar_day", "trading_day"],
     spot_bump: float,
     volatility_bump: float,
     rate_bump: float,
@@ -235,7 +260,7 @@ def bump_and_reprice_greeks(
     d_vol = require_positive_number(volatility_bump, label="volatility_bump")
     d_rate = require_positive_number(rate_bump, label="rate_bump")
     d_time = require_positive_number(time_bump, label="time_bump")
-    tenor, _recorded = resolve_time_to_expiry(
+    tenor, recorded = resolve_time_to_expiry(
         valuation_date=valuation_date,
         expiry=expiry,
         day_count=day_count,
@@ -244,6 +269,8 @@ def bump_and_reprice_greeks(
         expiry_supplied=expiry is not None,
         calendar_supplied=calendar is not UNSET,
     )
+    recorded_day_count = recorded["day_count"]
+    day_count_name = recorded_day_count if isinstance(recorded_day_count, str) else None
     if tenor <= d_time:
         raise ValueError("time_bump must be smaller than time_to_expiry")
     if vol <= d_vol:
@@ -285,7 +312,8 @@ def bump_and_reprice_greeks(
         gamma=gamma * multiplier,
         vega=scale_vega(vega_abs, vega_scale=vega_choice) * multiplier,
         rho=scale_rho(rho_abs, rho_scale=rho_choice) * multiplier,
-        theta=scale_theta(theta_year, theta_period=theta_choice) * multiplier,
+        theta=scale_theta(theta_year, theta_period=theta_choice, day_count=day_count_name)
+        * multiplier,
         vega_scale=vega_choice,
         rho_scale=rho_choice,
         theta_period=theta_choice,
@@ -310,6 +338,8 @@ def greeks_spec(
             ColumnSpec("vega", "float64", False, vega_unit(vega_scale)),
             ColumnSpec("rho", "float64", False, rho_unit(rho_scale)),
             ColumnSpec("theta", "float64", False, theta_unit(theta_period)),
+            ColumnSpec("time_to_expiry", "float64", False, Unit.YEAR_FRACTION),
+            ColumnSpec("contract_multiplier", "float64", False, Unit.CONTRACT_MULTIPLIER),
             ColumnSpec("vega_scale", "string", False, Unit.LABEL),
             ColumnSpec("rho_scale", "string", False, Unit.LABEL),
             ColumnSpec("theta_period", "string", False, Unit.LABEL),
@@ -329,9 +359,9 @@ def greeks_option_contracts(
     borrow_cost: float,
     day_count: str,
     calendar: str | None,
-    vega_scale: str,
-    rho_scale: str,
-    theta_period: str,
+    vega_scale: Literal["1.00", "0.01"],
+    rho_scale: Literal["1.00", "0.01"],
+    theta_period: Literal["year", "calendar_day", "trading_day"],
     timestamp: object,
     parameters: Mapping[str, Any],
     as_of: object,
@@ -339,10 +369,12 @@ def greeks_option_contracts(
     on_missing: str = "raise",
 ) -> pd.DataFrame:
     """Return analytic Greeks for an option-contract table."""
-    policy = check_on_missing(on_missing)
+    policy = require_derivatives_on_missing(on_missing)
+    require_as_of_on_or_after_valuation(as_of=as_of, valuation_date=valuation_date)
     vega_choice = parse_vega_scale(vega_scale)
     rho_choice = parse_rho_scale(rho_scale)
     theta_choice = parse_theta_period(theta_period)
+    divisor = theta_day_divisor(theta_period=theta_choice, day_count=day_count)
     rate = require_finite_number(risk_free_rate, label="risk_free_rate")
     dividend = require_finite_number(dividend_yield, label="dividend_yield")
     borrow = require_finite_number(borrow_cost, label="borrow_cost")
@@ -351,13 +383,15 @@ def greeks_option_contracts(
     identifiers = [str(label) for label in frozen.index]
     spots = frozen["spot"]
     vols = frozen["volatility"]
-    hashes = dict(input_hashes or {})
-    hashes.setdefault("contracts", hash_table(frozen))
+    market_hash = None
     if market is not None:
         aligned_market = align_market_table(market, identifiers, on_missing=policy)
         spots = aligned_market["spot"]
         vols = aligned_market["volatility"]
-        hashes["market"] = hash_table(aligned_market)
+        market_hash = hash_table(aligned_market)
+    hashes = library_input_hashes(
+        input_hashes, contracts_hash=hash_table(frozen), market_hash=market_hash
+    )
     rows: list[dict[str, object]] = []
     for identifier in identifiers:
         require_european(frozen.at[identifier, "exercise_style"])
@@ -381,41 +415,35 @@ def greeks_option_contracts(
             label="contract_multiplier",
             on_missing=policy,
         )
-        if any(math.isnan(value) for value in (spot, strike, vol, multiplier)):
-            greeks = {
-                "delta": float("nan"),
-                "gamma": float("nan"),
-                "vega": float("nan"),
-                "rho": float("nan"),
-                "theta": float("nan"),
-            }
-        else:
-            require_positive_number(spot, label="spot")
-            require_positive_number(strike, label="strike")
-            require_positive_number(vol, label="volatility")
-            require_positive_number(multiplier, label="contract_multiplier")
-            raw = analytic_greeks(
-                option_type=kind,
-                spot=spot,
-                strike=strike,
-                volatility=vol,
-                risk_free_rate=rate,
-                dividend_yield=dividend,
-                borrow_cost=borrow,
-                time_to_expiry=tenor,
-            )
-            greeks = {
-                "delta": raw["delta"] * multiplier,
-                "gamma": raw["gamma"] * multiplier,
-                "vega": scale_vega(raw["vega"], vega_scale=vega_choice) * multiplier,
-                "rho": scale_rho(raw["rho"], rho_scale=rho_choice) * multiplier,
-                "theta": scale_theta(raw["theta"], theta_period=theta_choice) * multiplier,
-            }
+        require_positive_number(spot, label="spot")
+        require_positive_number(strike, label="strike")
+        require_positive_number(vol, label="volatility")
+        require_positive_number(multiplier, label="contract_multiplier")
+        raw = analytic_greeks(
+            option_type=kind,
+            spot=spot,
+            strike=strike,
+            volatility=vol,
+            risk_free_rate=rate,
+            dividend_yield=dividend,
+            borrow_cost=borrow,
+            time_to_expiry=tenor,
+        )
+        greeks = {
+            "delta": raw["delta"] * multiplier,
+            "gamma": raw["gamma"] * multiplier,
+            "vega": scale_vega(raw["vega"], vega_scale=vega_choice) * multiplier,
+            "rho": scale_rho(raw["rho"], rho_scale=rho_choice) * multiplier,
+            "theta": scale_theta(raw["theta"], theta_period=theta_choice, day_count=day_count)
+            * multiplier,
+        }
         rows.append(
             {
                 "option_type": kind,
                 "exercise_style": "european",
                 **greeks,
+                "time_to_expiry": tenor,
+                "contract_multiplier": multiplier,
                 "vega_scale": vega_choice,
                 "rho_scale": rho_choice,
                 "theta_period": theta_choice,
@@ -439,7 +467,7 @@ def greeks_option_contracts(
             "cost_of_carry": "b = r - q - borrow_cost",
             "day_count": day_count,
             "calendar": calendar,
-            "valuation_date": str(valuation_date),
+            "valuation_date": iso_date(valuation_date, label="valuation_date"),
             "vega_scale": vega_choice,
             "rho_scale": rho_choice,
             "theta_period": theta_choice,
@@ -448,8 +476,7 @@ def greeks_option_contracts(
             "vega_unit": vega_unit(vega_choice),
             "rho_unit": rho_unit(rho_choice),
             "theta_unit": theta_unit(theta_choice),
-            "theta_calendar_day_divisor": 365.0,
-            "theta_trading_day_divisor": 252.0,
+            "theta_day_divisor": divisor,
         },
     )
     if "conventions" not in recorded_params:

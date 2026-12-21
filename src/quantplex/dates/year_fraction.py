@@ -40,7 +40,8 @@ def year_fraction(
     end :
         End date.
     day_count :
-        Day-count basis. One of :data:`DAY_COUNTS`.
+        Day-count basis. One of :data:`DAY_COUNTS`. ``30/360`` is 30/360
+        Bond Basis.
     calendar :
         Calendar name, or ``None`` when the day count does not use a
         calendar. ``BUS/252`` requires ``\"WEEKEND\"``, which treats Saturday
@@ -114,7 +115,7 @@ def _reject_calendar(calendar: str | None, *, day_count: str) -> None:
 
 
 def _thirty_360(start: date, end: date) -> int:
-    """Return the US 30/360 day count from ``start`` to ``end``."""
+    """Return the 30/360 Bond Basis day count from ``start`` to ``end``."""
     y1, m1, d1 = start.year, start.month, start.day
     y2, m2, d2 = end.year, end.month, end.day
     if d1 == 31:

@@ -69,8 +69,9 @@ risk-dev = [
 ]
 # Test-only numerical cross-checks. Not imported by the library.
 # QuantLib publishes a CPython cp39-abi3 manylinux wheel, which installs on
-# CPython 3.11–3.13. There is no cp313-specific wheel. vollib replaces the
-# deprecated py_vollib distribution; both names are MIT.
+# CPython 3.11–3.13. There is no cp313-specific wheel. QuantLib is
+# modified-BSD. vollib replaces the deprecated py_vollib distribution and
+# is MIT.
 risk-xcheck = [
     "QuantLib>=1.38",
     "vollib>=1.0.11",

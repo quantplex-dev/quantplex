@@ -47,6 +47,11 @@ Schema contracts exported by ``quantplex.risk.schema``:
    quantplex.risk.schema.list_from_series
    quantplex.risk.schema.column_sum
    quantplex.risk.schema.check_on_missing
+
+European option measurement exported by ``quantplex.risk.derivatives``:
+
+.. autosummary::
+
    quantplex.risk.derivatives.european_price
    quantplex.risk.derivatives.european_greeks
    quantplex.risk.derivatives.implied_volatility
@@ -54,6 +59,11 @@ Schema contracts exported by ``quantplex.risk.schema``:
    quantplex.risk.derivatives.price_option_contracts
    quantplex.risk.derivatives.greeks_option_contracts
    quantplex.risk.derivatives.implied_volatility_option_contracts
+
+Day-count year fractions exported by ``quantplex.dates``:
+
+.. autosummary::
+
    quantplex.dates.year_fraction
 
 The version constant is :ref:`quantplex-version`.

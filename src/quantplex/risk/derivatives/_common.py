@@ -16,7 +16,12 @@ from quantplex.risk.derivatives.errors import (
     ExerciseStyleError,
     TimeInputError,
 )
-from quantplex.risk.schema.errors import IdentifierError, MissingDataError, SchemaError
+from quantplex.risk.schema.errors import (
+    DuplicateIndexError,
+    IdentifierError,
+    MissingDataError,
+    SchemaError,
+)
 from quantplex.risk.schema.ids import IdentifierKind, validate_identifier
 from quantplex.risk.schema.provenance import (
     RunRecord,
@@ -40,13 +45,24 @@ _RHO_SCALES = frozenset({"1.00", "0.01"})
 _THETA_PERIODS = frozenset({"year", "calendar_day", "trading_day"})
 _CALENDAR_DAYS = 365.0
 _TRADING_DAYS = 252.0
+_MAX_TOTAL_VOL = 100.0
+_MAX_RATE_TIME = 700.0
 CONVENTIONS = "quantplex.risk.derivatives.v1"
 UNSET = object()
+RESERVED_INPUT_HASH_KEYS = frozenset({"contracts", "market", "parameters"})
+_CALENDAR_DAY_DIVISORS = {
+    "ACT/360": 360.0,
+    "30/360": 360.0,
+    "ACT/365": 365.0,
+    "ACT/365F": 365.0,
+    "ACT/365.25": 365.25,
+    "ACT/ACT": 365.25,
+}
 
 
 def norm_cdf(value: float) -> float:
     """Return the standard normal cumulative distribution at ``value``."""
-    return 0.5 * (1.0 + math.erf(value / _SQRT2))
+    return 0.5 * math.erfc(-value / _SQRT2)
 
 
 def norm_pdf(value: float) -> float:
@@ -146,41 +162,79 @@ def scale_vega(vega_absolute: float, *, vega_scale: Literal["1.00", "0.01"]) -> 
     """Scale analytic vega from per 1.00 volatility to the selected unit."""
     if vega_scale == "0.01":
         return vega_absolute * 0.01
-    return vega_absolute
+    if vega_scale == "1.00":
+        return vega_absolute
+    raise DerivativesError("vega_scale must be '1.00' or '0.01'")
 
 
 def scale_rho(rho_absolute: float, *, rho_scale: Literal["1.00", "0.01"]) -> float:
     """Scale analytic rho from per 1.00 rate to the selected unit."""
     if rho_scale == "0.01":
         return rho_absolute * 0.01
-    return rho_absolute
+    if rho_scale == "1.00":
+        return rho_absolute
+    raise DerivativesError("rho_scale must be '1.00' or '0.01'")
+
+
+def theta_day_divisor(
+    *,
+    theta_period: Literal["year", "calendar_day", "trading_day"],
+    day_count: str | None,
+) -> float:
+    """Return the divisor that converts annual theta to ``theta_period``.
+
+    When ``day_count`` is supplied, a calendar-day theta uses that basis:
+    ``360`` for ``ACT/360`` and ``30/360``, ``365`` for ``ACT/365`` and
+    ``ACT/365F``, ``365.25`` for ``ACT/365.25`` and ``ACT/ACT``. ``BUS/252``
+    is incompatible with ``calendar_day``. A trading-day theta always uses
+    ``252``. With no day count, calendar-day theta uses ``365``.
+    """
+    if theta_period == "year":
+        return 1.0
+    if theta_period == "trading_day":
+        return _TRADING_DAYS
+    if theta_period != "calendar_day":
+        raise DerivativesError("theta_period must be 'year', 'calendar_day', or 'trading_day'")
+    if day_count is None:
+        return _CALENDAR_DAYS
+    if day_count == "BUS/252":
+        raise DerivativesError(
+            "day_count 'BUS/252' is incompatible with theta_period 'calendar_day'"
+        )
+    try:
+        return _CALENDAR_DAY_DIVISORS[day_count]
+    except KeyError as exc:
+        raise DerivativesError(
+            f"no calendar-day theta divisor for day_count {day_count!r}"
+        ) from exc
 
 
 def scale_theta(
     theta_year: float,
     *,
     theta_period: Literal["year", "calendar_day", "trading_day"],
+    day_count: str | None = None,
 ) -> float:
     """Scale annual theta to the selected period."""
-    if theta_period == "calendar_day":
-        return theta_year / _CALENDAR_DAYS
-    if theta_period == "trading_day":
-        return theta_year / _TRADING_DAYS
-    return theta_year
+    return theta_year / theta_day_divisor(theta_period=theta_period, day_count=day_count)
 
 
 def vega_unit(vega_scale: Literal["1.00", "0.01"]) -> str:
     """Return the TableSpec unit for the selected vega scale."""
     if vega_scale == "0.01":
         return "vega_per_0_01"
-    return "vega_per_1"
+    if vega_scale == "1.00":
+        return "vega_per_1"
+    raise DerivativesError("vega_scale must be '1.00' or '0.01'")
 
 
 def rho_unit(rho_scale: Literal["1.00", "0.01"]) -> str:
     """Return the TableSpec unit for the selected rho scale."""
     if rho_scale == "0.01":
         return "rho_per_0_01"
-    return "rho_per_1"
+    if rho_scale == "1.00":
+        return "rho_per_1"
+    raise DerivativesError("rho_scale must be '1.00' or '0.01'")
 
 
 def theta_unit(theta_period: Literal["year", "calendar_day", "trading_day"]) -> str:
@@ -189,12 +243,83 @@ def theta_unit(theta_period: Literal["year", "calendar_day", "trading_day"]) -> 
         return "theta_per_calendar_day"
     if theta_period == "trading_day":
         return "theta_per_trading_day"
-    return "theta_per_year"
+    if theta_period == "year":
+        return "theta_per_year"
+    raise DerivativesError("theta_period must be 'year', 'calendar_day', or 'trading_day'")
 
 
 def cost_of_carry(*, risk_free_rate: float, dividend_yield: float, borrow_cost: float) -> float:
     """Return ``b = r - q - borrow_cost``."""
     return risk_free_rate - dividend_yield - borrow_cost
+
+
+def require_model_domain(
+    *,
+    volatility: float,
+    risk_free_rate: float,
+    dividend_yield: float,
+    borrow_cost: float,
+    time_to_expiry: float,
+) -> None:
+    """Reject magnitudes that overflow ``exp`` or ``sigma**2``."""
+    if time_to_expiry < 0.0:
+        raise DerivativesError("time_to_expiry must be non-negative")
+    if time_to_expiry == 0.0:
+        return
+    total_vol = volatility * math.sqrt(time_to_expiry)
+    if total_vol > _MAX_TOTAL_VOL:
+        raise DerivativesError("sigma * sqrt(T) must be at most 100")
+    carry = cost_of_carry(
+        risk_free_rate=risk_free_rate,
+        dividend_yield=dividend_yield,
+        borrow_cost=borrow_cost,
+    )
+    if abs(risk_free_rate * time_to_expiry) > _MAX_RATE_TIME:
+        raise DerivativesError("|r * T| must be at most 700")
+    if abs(carry * time_to_expiry) > _MAX_RATE_TIME:
+        raise DerivativesError("|b * T| must be at most 700")
+    if abs((carry - risk_free_rate) * time_to_expiry) > _MAX_RATE_TIME:
+        raise DerivativesError("|(b - r) * T| must be at most 700")
+
+
+def require_derivatives_on_missing(policy: object) -> Literal["raise"]:
+    """Return ``raise``. Derivatives tables reject ``propagate``."""
+    checked = check_on_missing(policy)
+    if checked != "raise":
+        raise DerivativesError("derivatives tables require on_missing='raise'")
+    return "raise"
+
+
+def iso_date(value: object, *, label: str) -> str:
+    """Return ``value`` as an ISO calendar date."""
+    return _as_date(value, label=label).isoformat()
+
+
+def require_as_of_on_or_after_valuation(*, as_of: object, valuation_date: object) -> None:
+    """Reject an ``as_of`` calendar date before ``valuation_date``."""
+    as_of_value = normalize_as_of(as_of)
+    as_of_date = as_of_value.date() if isinstance(as_of_value, pd.Timestamp) else as_of_value
+    valuation = _as_date(valuation_date, label="valuation_date")
+    if as_of_date < valuation:
+        raise DerivativesError("as_of must not be before valuation_date")
+
+
+def library_input_hashes(
+    caller: Mapping[str, str] | None,
+    *,
+    contracts_hash: str,
+    market_hash: str | None = None,
+) -> dict[str, str]:
+    """Return input hashes with library-owned keys protected."""
+    hashes = dict(caller or {})
+    reserved = sorted(key for key in hashes if key in RESERVED_INPUT_HASH_KEYS)
+    if reserved:
+        joined = ", ".join(reserved)
+        raise DerivativesError(f"input_hashes must not override reserved keys: {joined}")
+    hashes["contracts"] = contracts_hash
+    if market_hash is not None:
+        hashes["market"] = market_hash
+    return hashes
 
 
 def resolve_time_to_expiry(
@@ -331,6 +456,8 @@ def align_market_table(
     for identifier, kind in zip(copied.index, copied["identifier_kind"], strict=True):
         labels.append(canonical_identifier(identifier, kind))
     copied.index = pd.Index(labels, name="identifier")
+    if not bool(copied.index.is_unique):
+        raise DuplicateIndexError()
     aligned = align_by_identifier(copied, identifiers)
     policy = check_on_missing(on_missing)
     for column in ("spot", "volatility"):

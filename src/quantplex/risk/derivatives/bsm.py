@@ -23,10 +23,15 @@ from quantplex.risk.derivatives._common import (
     attach_output_record,
     cost_of_carry,
     hash_mapping,
+    iso_date,
+    library_input_hashes,
     norm_cdf,
     parse_option_type,
+    require_as_of_on_or_after_valuation,
+    require_derivatives_on_missing,
     require_european,
     require_finite_number,
+    require_model_domain,
     require_numeric_cell,
     require_parameters,
     require_positive_number,
@@ -35,7 +40,7 @@ from quantplex.risk.derivatives._common import (
 )
 from quantplex.risk.derivatives.contracts import OPTION_CONTRACTS_SPEC, canonicalize_contracts
 from quantplex.risk.schema.provenance import hash_table
-from quantplex.risk.schema.tables import ColumnSpec, TableSpec, Unit, check_on_missing
+from quantplex.risk.schema.tables import ColumnSpec, TableSpec, Unit
 
 PRICE_SPEC = TableSpec(
     name="european_prices",
@@ -86,7 +91,8 @@ def european_price(
     strike :
         Strike. Must be positive.
     volatility :
-        Black volatility as a decimal. Must be positive.
+        Black volatility as a decimal. Must be positive. ``sigma = 0`` is
+        rejected on purpose; use ``time_to_expiry = 0`` for intrinsic value.
     risk_free_rate :
         Flat continuously compounded rate.
     dividend_yield :
@@ -148,6 +154,7 @@ def model_price(
     dividend_yield: float,
     borrow_cost: float,
     time_to_expiry: float,
+    clamp: bool = True,
 ) -> float:
     """Return the undiscounted-multiplier Black-Scholes-Merton price."""
     kind = parse_option_type(option_type)
@@ -155,6 +162,13 @@ def model_price(
         if kind == "call":
             return max(spot - strike, 0.0)
         return max(strike - spot, 0.0)
+    require_model_domain(
+        volatility=volatility,
+        risk_free_rate=risk_free_rate,
+        dividend_yield=dividend_yield,
+        borrow_cost=borrow_cost,
+        time_to_expiry=time_to_expiry,
+    )
     carry = cost_of_carry(
         risk_free_rate=risk_free_rate,
         dividend_yield=dividend_yield,
@@ -168,8 +182,14 @@ def model_price(
     discounted_spot = spot * math.exp((carry - risk_free_rate) * time_to_expiry)
     discounted_strike = strike * math.exp(-risk_free_rate * time_to_expiry)
     if kind == "call":
-        return discounted_spot * norm_cdf(d1) - discounted_strike * norm_cdf(d2)
-    return discounted_strike * norm_cdf(-d2) - discounted_spot * norm_cdf(-d1)
+        price = discounted_spot * norm_cdf(d1) - discounted_strike * norm_cdf(d2)
+        lower = max(discounted_spot - discounted_strike, 0.0)
+    else:
+        price = discounted_strike * norm_cdf(-d2) - discounted_spot * norm_cdf(-d1)
+        lower = max(discounted_strike - discounted_spot, 0.0)
+    if clamp:
+        return max(price, lower)
+    return price
 
 
 def price_option_contracts(
@@ -194,7 +214,8 @@ def price_option_contracts(
     identifier labels and overwrites ``spot`` and ``volatility`` after that
     alignment. A non-European ``exercise_style`` raises ``NotImplementedError``.
     """
-    policy = check_on_missing(on_missing)
+    policy = require_derivatives_on_missing(on_missing)
+    require_as_of_on_or_after_valuation(as_of=as_of, valuation_date=valuation_date)
     rate = require_finite_number(risk_free_rate, label="risk_free_rate")
     dividend = require_finite_number(dividend_yield, label="dividend_yield")
     borrow = require_finite_number(borrow_cost, label="borrow_cost")
@@ -203,13 +224,15 @@ def price_option_contracts(
     identifiers = [str(label) for label in frozen.index]
     spots = frozen["spot"]
     vols = frozen["volatility"]
-    hashes = dict(input_hashes or {})
-    hashes.setdefault("contracts", hash_table(frozen))
+    market_hash = None
     if market is not None:
         aligned_market = align_market_table(market, identifiers, on_missing=policy)
         spots = aligned_market["spot"]
         vols = aligned_market["volatility"]
-        hashes["market"] = hash_table(aligned_market)
+        market_hash = hash_table(aligned_market)
+    hashes = library_input_hashes(
+        input_hashes, contracts_hash=hash_table(frozen), market_hash=market_hash
+    )
     rows: list[dict[str, object]] = []
     for identifier in identifiers:
         style = frozen.at[identifier, "exercise_style"]
@@ -234,32 +257,21 @@ def price_option_contracts(
             label="contract_multiplier",
             on_missing=policy,
         )
-        if policy == "raise" or (
-            math.isfinite(spot) and math.isfinite(strike) and math.isfinite(vol)
-        ):
-            if math.isfinite(spot):
-                require_positive_number(spot, label="spot")
-            if math.isfinite(strike):
-                require_positive_number(strike, label="strike")
-            if math.isfinite(vol):
-                require_positive_number(vol, label="volatility")
-            if math.isfinite(multiplier):
-                require_positive_number(multiplier, label="contract_multiplier")
-        if any(math.isnan(value) for value in (spot, strike, vol, multiplier)):
-            model = float("nan")
-            price = float("nan")
-        else:
-            model = model_price(
-                option_type=kind,
-                spot=spot,
-                strike=strike,
-                volatility=vol,
-                risk_free_rate=rate,
-                dividend_yield=dividend,
-                borrow_cost=borrow,
-                time_to_expiry=tenor,
-            )
-            price = model * multiplier
+        require_positive_number(spot, label="spot")
+        require_positive_number(strike, label="strike")
+        require_positive_number(vol, label="volatility")
+        require_positive_number(multiplier, label="contract_multiplier")
+        model = model_price(
+            option_type=kind,
+            spot=spot,
+            strike=strike,
+            volatility=vol,
+            risk_free_rate=rate,
+            dividend_yield=dividend,
+            borrow_cost=borrow,
+            time_to_expiry=tenor,
+        )
+        price = model * multiplier
         rows.append(
             {
                 "option_type": kind,
@@ -285,7 +297,7 @@ def price_option_contracts(
             "cost_of_carry": "b = r - q - borrow_cost",
             "day_count": day_count,
             "calendar": calendar,
-            "valuation_date": str(valuation_date),
+            "valuation_date": iso_date(valuation_date, label="valuation_date"),
             "price_unit": "currency_amount_per_contract",
         },
     )

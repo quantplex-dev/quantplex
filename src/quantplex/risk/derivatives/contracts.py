@@ -9,7 +9,7 @@ from __future__ import annotations
 import pandas as pd
 
 from quantplex.risk.derivatives._common import canonical_identifier, require_european
-from quantplex.risk.schema.errors import IdentifierError, SchemaError
+from quantplex.risk.schema.errors import DuplicateIndexError, IdentifierError, SchemaError
 from quantplex.risk.schema.tables import ColumnSpec, TableSpec, Unit, copy_frame
 
 OPTION_CONTRACTS_SPEC = TableSpec(
@@ -56,6 +56,8 @@ def canonicalize_contracts(table: pd.DataFrame) -> pd.DataFrame:
             raise IdentifierError("option contract index labels must be identifier strings")
         labels.append(canonical_identifier(identifier, kind))
     copied.index = pd.Index(labels, name=copied.index.name)
+    if not bool(copied.index.is_unique):
+        raise DuplicateIndexError()
     if "exercise_style" in copied.columns:
         for style in copied["exercise_style"].tolist():
             require_european(style)

@@ -222,20 +222,6 @@ def test_implied_volatility_failure_modes() -> None:
             time_to_expiry=0.01,
         )
     assert vega.value.status == "near_zero_vega"
-    with pytest.raises(derivatives.ImpliedVolatilityError) as failed:
-        derivatives.implied_volatility(
-            option_type="call",
-            exercise_style="european",
-            spot=100.0,
-            strike=100.0,
-            market_price=90.0,
-            risk_free_rate=0.0,
-            dividend_yield=0.0,
-            borrow_cost=0.0,
-            contract_multiplier=1.0,
-            time_to_expiry=0.05,
-        )
-    assert failed.value.status == "non_convergence"
     recorded = derivatives.implied_volatility(
         option_type="call",
         exercise_style="european",
@@ -251,6 +237,98 @@ def test_implied_volatility_failure_modes() -> None:
     )
     assert recorded.status == "price_outside_bounds"
     assert recorded.implied_volatility is None
+
+
+def test_implied_volatility_non_convergence_iteration_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    derivatives = _deriv()
+    from quantplex.risk.derivatives import iv as iv_module
+
+    monkeypatch.setattr(iv_module, "_MAX_NEWTON", 0)
+    monkeypatch.setattr(iv_module, "_MAX_BRENT", 0)
+    price = derivatives.european_price(**SCALAR)
+    with pytest.raises(derivatives.ImpliedVolatilityError) as failed:
+        derivatives.implied_volatility(
+            option_type="call",
+            exercise_style="european",
+            spot=100.0,
+            strike=100.0,
+            market_price=price,
+            risk_free_rate=0.05,
+            dividend_yield=0.01,
+            borrow_cost=0.0,
+            contract_multiplier=1.0,
+            time_to_expiry=1.0,
+        )
+    assert failed.value.status == "non_convergence"
+
+
+@pytest.mark.parametrize(
+    ("sigma", "tenor"),
+    [(6.0, 1.0), (10.0, 1.0), (8.0, 1.0 / 365.0), (14.7, 1.0 / 365.0)],
+)
+def test_high_implied_volatility_round_trip(sigma: float, tenor: float) -> None:
+    derivatives = _deriv()
+    price = derivatives.european_price(**{**SCALAR, "volatility": sigma, "time_to_expiry": tenor})
+    result = derivatives.implied_volatility(
+        option_type="call",
+        exercise_style="european",
+        spot=100.0,
+        strike=100.0,
+        market_price=price,
+        risk_free_rate=0.05,
+        dividend_yield=0.01,
+        borrow_cost=0.0,
+        contract_multiplier=1.0,
+        time_to_expiry=tenor,
+    )
+    assert result.status == "ok"
+    assert result.implied_volatility == pytest.approx(sigma, abs=1e-8)
+
+
+@pytest.mark.parametrize(
+    ("option_type", "strike", "tenor", "sigma"),
+    [
+        ("call", 105.0, 5.0, 0.01),
+        ("call", 50.0, 30.0, 0.05),
+        ("put", 200.0, 0.25, 0.20),
+    ],
+)
+def test_low_vega_implied_volatility_is_explicit(
+    option_type: str, strike: float, tenor: float, sigma: float
+) -> None:
+    derivatives = _deriv()
+    price = derivatives.european_price(
+        option_type=option_type,
+        exercise_style="european",
+        spot=100.0,
+        strike=strike,
+        volatility=sigma,
+        risk_free_rate=0.05,
+        dividend_yield=0.01,
+        borrow_cost=0.0,
+        contract_multiplier=1.0,
+        time_to_expiry=tenor,
+    )
+    result = derivatives.implied_volatility(
+        option_type=option_type,
+        exercise_style="european",
+        spot=100.0,
+        strike=strike,
+        market_price=price,
+        risk_free_rate=0.05,
+        dividend_yield=0.01,
+        borrow_cost=0.0,
+        contract_multiplier=1.0,
+        time_to_expiry=tenor,
+        on_failure="record",
+    )
+    if result.status == "ok":
+        assert result.implied_volatility == pytest.approx(sigma, rel=1e-8, abs=1e-10)
+    else:
+        assert result.status == "near_zero_vega"
+        assert result.implied_volatility is None
 
 
 def test_rejects_bool_inf_nan_and_non_positive() -> None:
@@ -361,6 +439,10 @@ def test_greeks_table_records_selected_units() -> None:
     assert table.attrs["quantplex_units"]["vega"] == "vega_per_0_01"
     assert table.attrs["quantplex_units"]["rho"] == "rho_per_0_01"
     assert table.attrs["quantplex_units"]["theta"] == "theta_per_calendar_day"
+    assert "time_to_expiry" in table.columns
+    assert "contract_multiplier" in table.columns
+    assert record.parameters["theta_day_divisor"] == 365.0
+    assert record.parameters["valuation_date"] == "2026-01-15"
     with pytest.raises(TypeError, match="vega_scale"):
         derivatives.greeks_option_contracts(
             option_contracts_frame(),
@@ -415,3 +497,139 @@ def test_derivatives_public_names_stay_read_only() -> None:
         lowered = name.lower()
         assert not any(token in lowered for token in blocked), name
         assert lowered not in {"order", "orders"}
+
+
+def test_deep_otm_put_price_is_not_negative() -> None:
+    derivatives = _deriv()
+    price = derivatives.european_price(
+        option_type="put",
+        exercise_style="european",
+        spot=100.0,
+        strike=1.0,
+        volatility=0.2,
+        risk_free_rate=0.05,
+        dividend_yield=0.01,
+        borrow_cost=0.0,
+        contract_multiplier=1.0,
+        time_to_expiry=10.0,
+    )
+    assert price >= 0.0
+
+
+def test_atm_expiry_delta_uses_half() -> None:
+    derivatives = _deriv()
+    call = derivatives.european_greeks(
+        **{**SCALAR, "time_to_expiry": 0.0},
+        **GREEK_UNITS,
+    )
+    put = derivatives.european_greeks(
+        **{**SCALAR, "option_type": "put", "time_to_expiry": 0.0},
+        **GREEK_UNITS,
+    )
+    assert call.delta == 0.5
+    assert put.delta == -0.5
+
+
+def test_extreme_sigma_raises_derivatives_error() -> None:
+    derivatives = _deriv()
+    with pytest.raises(derivatives.DerivativesError, match="sigma"):
+        derivatives.european_price(**{**SCALAR, "volatility": 1e200})
+
+
+def test_act_360_calendar_day_theta_uses_360() -> None:
+    derivatives = _deriv()
+    annual = derivatives.european_greeks(
+        **{key: value for key, value in SCALAR.items() if key != "time_to_expiry"},
+        valuation_date=VALUATION_DATE,
+        expiry=EXPIRY_1Y,
+        day_count="ACT/360",
+        calendar=None,
+        **GREEK_UNITS,
+    )
+    daily = derivatives.european_greeks(
+        **{key: value for key, value in SCALAR.items() if key != "time_to_expiry"},
+        valuation_date=VALUATION_DATE,
+        expiry=EXPIRY_1Y,
+        day_count="ACT/360",
+        calendar=None,
+        vega_scale="1.00",
+        rho_scale="1.00",
+        theta_period="calendar_day",
+    )
+    assert daily.theta == pytest.approx(annual.theta / 360.0)
+
+
+def test_bus_252_calendar_day_theta_is_rejected() -> None:
+    derivatives = _deriv()
+    with pytest.raises(derivatives.DerivativesError, match="BUS/252"):
+        derivatives.european_greeks(
+            **{key: value for key, value in SCALAR.items() if key != "time_to_expiry"},
+            valuation_date=VALUATION_DATE,
+            expiry="2026-01-22",
+            day_count="BUS/252",
+            calendar="WEEKEND",
+            vega_scale="1.00",
+            rho_scale="1.00",
+            theta_period="calendar_day",
+        )
+
+
+def test_reserved_input_hashes_are_rejected() -> None:
+    derivatives = _deriv()
+    with pytest.raises(derivatives.DerivativesError, match="reserved"):
+        _price_table(input_hashes={"contracts": "a" * 64})
+    with pytest.raises(derivatives.DerivativesError, match="reserved"):
+        _price_table(input_hashes={"market": "b" * 64})
+    priced = _price_table()
+    schema = __import__("quantplex.risk.schema", fromlist=["schema"])
+    record = schema.verify_run_record(priced)
+    assert "market" not in record.input_hashes
+    assert record.parameters["valuation_date"] == "2026-01-15"
+
+
+def test_as_of_before_valuation_date_is_rejected() -> None:
+    with pytest.raises(Exception, match="as_of"):
+        _price_table(as_of=date(2026, 1, 1))
+
+
+def test_propagate_on_missing_is_rejected() -> None:
+    derivatives = _deriv()
+    with pytest.raises(derivatives.DerivativesError, match="on_missing"):
+        _price_table(on_missing="propagate")
+
+
+def test_duplicate_market_identifiers_raise() -> None:
+    derivatives = _deriv()
+    pd = pytest.importorskip("pandas")
+    market = market_frame()
+    duplicated = pd.concat([market, market.iloc[[0]]])
+    with pytest.raises(Exception, match="uniqueness"):
+        derivatives.price_option_contracts(
+            option_contracts_frame(),
+            duplicated,
+            valuation_date=VALUATION_DATE,
+            risk_free_rate=0.05,
+            dividend_yield=0.01,
+            borrow_cost=0.0,
+            day_count="ACT/365",
+            calendar=None,
+            timestamp=TIMESTAMP,
+            parameters=PARAMETERS,
+            as_of=AS_OF,
+        )
+
+
+def test_solve_rejects_nan_market_price() -> None:
+    from quantplex.risk.derivatives.iv import _solve_implied_volatility
+
+    with pytest.raises(ValueError, match="market_price"):
+        _solve_implied_volatility(
+            option_type="call",
+            spot=100.0,
+            strike=100.0,
+            market_price=float("nan"),
+            risk_free_rate=0.05,
+            dividend_yield=0.01,
+            borrow_cost=0.0,
+            time_to_expiry=1.0,
+        )
