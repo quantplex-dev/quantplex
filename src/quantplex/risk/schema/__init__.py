@@ -53,12 +53,19 @@ from quantplex.risk.schema.factors import specific_risk_spec as specific_risk_sp
 from quantplex.risk.schema.ids import Identifier as Identifier
 from quantplex.risk.schema.ids import IdentifierKind as IdentifierKind
 from quantplex.risk.schema.ids import validate_identifier as validate_identifier
+from quantplex.risk.schema.policy import Policy as Policy
+from quantplex.risk.schema.policy import PolicyError as PolicyError
+from quantplex.risk.schema.policy import PolicyLimit as PolicyLimit
+from quantplex.risk.schema.policy import load_policy_schema as load_policy_schema
+from quantplex.risk.schema.policy import parse_policy as parse_policy
+from quantplex.risk.schema.policy import policy_checksum as policy_checksum
 from quantplex.risk.schema.positions import POSITIONS_SPEC as POSITIONS_SPEC
 from quantplex.risk.schema.positions import Positions as Positions
 from quantplex.risk.schema.provenance import RUN_RECORD_ATTR as RUN_RECORD_ATTR
 from quantplex.risk.schema.provenance import RunRecord as RunRecord
 from quantplex.risk.schema.provenance import attach_run_record as attach_run_record
 from quantplex.risk.schema.provenance import hash_table as hash_table
+from quantplex.risk.schema.provenance import verify_policy_checksum as verify_policy_checksum
 from quantplex.risk.schema.provenance import verify_run_record as verify_run_record
 from quantplex.risk.schema.tables import ColumnSpec as ColumnSpec
 from quantplex.risk.schema.tables import TableSpec as TableSpec
@@ -98,6 +105,9 @@ __all__ = [
     "MixedTimezoneError",
     "NaiveTimestampError",
     "NullabilityError",
+    "Policy",
+    "PolicyError",
+    "PolicyLimit",
     "Positions",
     "ProvenanceError",
     "ReturnUnit",
@@ -118,13 +128,17 @@ __all__ = [
     "factor_returns_spec",
     "hash_table",
     "list_from_series",
+    "load_policy_schema",
     "normalize_as_of",
     "parse_annualisation_factor",
+    "parse_policy",
     "parse_return_unit",
+    "policy_checksum",
     "require_compatible_as_of",
     "require_utc_timestamp",
     "series_from_list",
     "specific_risk_spec",
     "validate_identifier",
+    "verify_policy_checksum",
     "verify_run_record",
 ]

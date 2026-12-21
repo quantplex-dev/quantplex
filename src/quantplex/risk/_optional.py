@@ -21,6 +21,7 @@ _RISK_MODULES: tuple[tuple[str, str], ...] = (
     ("pandas", "pandas"),
     ("scipy", "scipy"),
     ("pyyaml", "yaml"),
+    ("jsonschema", "jsonschema"),
     ("arch", "arch"),
     ("statsmodels", "statsmodels"),
 )

@@ -44,6 +44,7 @@ _DEPENDENCIES = (
     "pandas",
     "scipy",
     "PyYAML",
+    "jsonschema",
     "arch",
     "statsmodels",
 )
@@ -118,6 +119,9 @@ class RunRecord:
         Missing-data policy recorded with the snapshot.
     etf :
         Fund identifier for a constituents snapshot, otherwise ``None``.
+    policy_checksum :
+        Canonical checksum of the policy in force, or ``None`` when no
+        policy was supplied.
     """
 
     table_hash: str
@@ -133,6 +137,7 @@ class RunRecord:
     contract: str
     on_missing: str
     etf: str | None = None
+    policy_checksum: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "table_hash", _require_hex(self.table_hash, label="table_hash"))
@@ -179,6 +184,7 @@ class RunRecord:
         contract: str = "table",
         on_missing: str = "raise",
         etf: str | None = None,
+        policy_checksum: str | None = None,
     ) -> RunRecord:
         """Build a record for ``table``.
 
@@ -201,9 +207,16 @@ class RunRecord:
             Missing-data policy.
         etf :
             Fund identifier for constituents.
+        policy_checksum :
+            Optional canonical policy checksum. When given, it is stored on
+            the record and also entered in ``input_hashes`` under ``policy``.
         """
         params = _require_parameters(parameters)
         hashes = _require_input_hashes(input_hashes)
+        checksum = _require_policy_checksum(policy_checksum)
+        if checksum is not None:
+            hashes = dict(hashes)
+            hashes["policy"] = checksum
         return cls(
             table_hash=hash_table(table),
             input_hashes=hashes,
@@ -218,6 +231,7 @@ class RunRecord:
             contract=contract,
             on_missing=on_missing,
             etf=etf,
+            policy_checksum=checksum,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -292,6 +306,23 @@ def run_record_from_table(table: pd.DataFrame) -> RunRecord:
     if not isinstance(record, RunRecord):
         raise ProvenanceError("table attrs do not carry a RunRecord")
     return record
+
+
+def verify_policy_checksum(record: object, policy_checksum: object) -> None:
+    """Raise if ``record`` does not carry ``policy_checksum``.
+
+    The checksum is the canonical digest of the policy mapping, not of the
+    YAML text. A missing checksum is a provenance failure.
+    """
+    if not isinstance(record, RunRecord):
+        raise ProvenanceError("record must be a RunRecord")
+    if not isinstance(policy_checksum, str) or not policy_checksum:
+        raise ProvenanceError("policy_checksum must be a non-empty string")
+    if record.policy_checksum != policy_checksum:
+        raise ProvenanceError("RunRecord policy checksum does not match the policy")
+    stored = record.input_hashes.get("policy")
+    if stored is not None and stored != policy_checksum:
+        raise ProvenanceError("RunRecord input hash for policy does not match the policy")
 
 
 def verify_run_record(table: pd.DataFrame, record: object | None = None) -> RunRecord:
@@ -380,6 +411,14 @@ def _require_parameters(parameters: object) -> dict[str, Any]:
     if cleaned["conventions"] is None or cleaned["seed"] is None:
         raise ProvenanceError("parameters conventions and seed must not be None")
     return cleaned
+
+
+def _require_policy_checksum(policy_checksum: object) -> str | None:
+    if policy_checksum is None:
+        return None
+    if not isinstance(policy_checksum, str) or not policy_checksum:
+        raise ProvenanceError("policy_checksum must be a non-empty string")
+    return policy_checksum
 
 
 def _require_input_hashes(input_hashes: object) -> dict[str, str]:

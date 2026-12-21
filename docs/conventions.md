@@ -10,7 +10,7 @@ import quantplex as qpx
 
 quantplex 0.0.2 does not apply the book-core calculation rules on this page. There is no book-core function to apply them to. They are written down so the first working release has one place to point at, and so other pages can link here instead of repeating them.
 
-`import quantplex.risk` loads a namespace and does not import NumPy. Framework subpackages load on access. `quantplex.risk.schema` defines table contracts, identifier labels, run records, and a factor-model bundle. `quantplex.risk.adapters` defines positions and factor-model protocols. Exposure, tracking, stress, and policy calculations are not in this release.
+`import quantplex.risk` loads a namespace and does not import NumPy. Framework subpackages load on access. `quantplex.risk.schema` defines table contracts, identifier labels, run records, and a factor-model bundle. `quantplex.risk.adapters` defines positions and factor-model protocols. `quantplex.risk.policy` loads declarative YAML limits. Exposure, tracking, and stress calculations are not in this release.
 
 (conventions-layers)=
 ## Two layers
@@ -22,7 +22,7 @@ QuantPlex has two layers.
 
 The book core uses plain Python lists and floats. A missing observation is `None`. It has no runtime dependencies. `pip install quantplex` stays dependency-free.
 
-The risk framework uses pandas tables. Missing data follows an explicit `on_missing` policy. A gap is NaN or pandas `NA`, not `None`. The framework requires the `risk` extra: `pip install "quantplex[risk]"`. That extra's direct dependencies are NumPy, pandas, SciPy, PyYAML, arch, and statsmodels.
+The risk framework uses pandas tables. Missing data follows an explicit `on_missing` policy. A gap is NaN or pandas `NA`, not `None`. The framework requires the `risk` extra: `pip install "quantplex[risk]"`. That extra's direct dependencies are NumPy, pandas, SciPy, PyYAML, jsonschema, arch, and statsmodels.
 
 Framework types live in their subpackages. A drawdown-limit type is planned for `quantplex.risk.policy`, not as a flat name on `quantplex.risk`. The flat names reserved for the book core on `quantplex.risk` are `annualised_vol`, `downside_deviation`, `rolling_vol`, `sharpe_ratio`, `max_drawdown`, `recovery_date`, `longest_losing_streak`, and `tail_quantile`. `simple_returns` and `log_returns` belong to `quantplex.returns`, not `quantplex.risk`. Those functions are not in this release. This page does not give their signatures.
 
@@ -61,6 +61,8 @@ The effect of filling or skipping a gap, measured with pandas and NumPy, is {ref
 A `FactorModelBundle` holds exposures, factor returns, factor covariance, and specific risk. `specific_risk` is volatility, not variance. Covariance must be symmetric and positive semi-definite. Identifiers and factor names must align, and `specific_risk` is aligned to exposures by identifier. The bundle declares a return unit and a covariance annualisation factor in periods per year (`1` annual, `252` daily). Mixing declared decimal and percent units, or mixing horizons, raises. The library does not infer a unit from value magnitudes. `total_risk` and `decompose` report systematic plus specific variance and attach a `RunRecord` to the output tables.
 
 `quantplex.risk.adapters` defines the positions and factor-model protocols used by Phase 1 measurement, plus a vendor-neutral flat-file adapter.
+
+`quantplex.risk.policy` loads a declarative YAML policy. The packaged `policy.schema.json` document is the source of truth. Numeric limits are plain numbers with an explicit `unit` of `decimal`, `percent`, `bps`, `currency`, or `days`. The loader rejects YAML 1.1 footguns, including `1e-2`, `5%`, `NO`, and `1:30`, and reports the line number. A canonical checksum of the policy mapping can be stored on a `RunRecord`. Policy-free run records leave that checksum unset.
 
 A `TableSpec` declares, for every column, the name, dtype, nullability, and an explicit unit. Units include a currency amount, a decimal return, a percent return, shares, a weight as a decimal fraction, a factor exposure, a decimal variance or volatility, and a percent variance or volatility. Validation also checks index uniqueness and timezone. Errors name the column or the constraint.
 
