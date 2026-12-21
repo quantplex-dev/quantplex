@@ -225,12 +225,29 @@ def _coerce_numeric(frame: pd.DataFrame, *, name: str) -> pd.DataFrame:
             if raw is None or raw == "" or (isinstance(raw, float) and pd.isna(raw)):
                 values.append(float("nan"))
                 continue
-            try:
-                values.append(float(raw))
-            except (TypeError, ValueError) as exc:
-                raise SchemaError(f"{name}: column {column!r} must be numeric") from exc
+            values.append(_parse_strict_float(raw, name=name, column=str(column)))
         converted[column] = pd.Series(values, index=converted.index, dtype="float64")
     return converted
+
+
+def _parse_strict_float(raw: object, *, name: str, column: str) -> float:
+    text = str(raw).strip()
+    if "_" in text:
+        raise SchemaError(f"{name}: column {column!r} must be numeric")
+    try:
+        number = float(text)
+    except (TypeError, ValueError) as exc:
+        raise SchemaError(f"{name}: column {column!r} must be numeric") from exc
+    return number
+
+
+def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    payload: dict[str, object] = {}
+    for key, value in pairs:
+        if key in payload:
+            raise SchemaError(f"factor_model.json: duplicate metadata key {key!r}")
+        payload[key] = value
+    return payload
 
 
 def _read_factor_metadata(payload: bytes, *, name: str) -> dict[str, Any]:
@@ -239,7 +256,7 @@ def _read_factor_metadata(payload: bytes, *, name: str) -> dict[str, Any]:
     except UnicodeDecodeError as exc:
         raise SchemaError(f"{name}: metadata must be UTF-8") from exc
     try:
-        parsed = json.loads(text)
+        parsed = json.loads(text, object_pairs_hook=_unique_json_object)
     except json.JSONDecodeError as exc:
         raise SchemaError(f"{name}: metadata must be JSON") from exc
     if not isinstance(parsed, dict):

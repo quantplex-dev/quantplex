@@ -18,7 +18,7 @@ Each table column declares a unit. The bundle declares its return unit (`decimal
 
 `decompose` reports variance contributions \(x_k (Fx)_k\), which sum to systematic variance. Those figures are not Euler volatility contributions \(x_k (Fx)_k / \sigma_{\text{total}}\).
 
-When holdings are a `Positions` snapshot, `as_of` must match the bundle. A plain weights table has no `as_of` and is not checked against the bundle date.
+When holdings are a `Positions` snapshot, `as_of` must match the bundle. A plain weights table has no `as_of` and is not checked against the bundle date. Plain DataFrame weights must be finite `float64` or `Float64` decimal fractions; a magnitude above 5 is rejected as a percent-scale value. Identifier labels on that table are canonicalised before the uniqueness check.
 
 Bundle tables are non-nullable, so a missing exposure, return, covariance, or specific-risk value is rejected at construction for both `on_missing="raise"` and `on_missing="propagate"`. Measurement applies `on_missing` to holdings weights: `raise` rejects a missing weight, and `propagate` returns NaN totals.
 

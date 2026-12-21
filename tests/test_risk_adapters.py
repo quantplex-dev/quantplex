@@ -238,3 +238,25 @@ def test_flat_file_rejects_missing_directory_symlink_unknown_keys_and_bad_csv(
         adapters.FlatFileAdapter(tmp_path).load_factor_model(
             as_of=AS_OF, timestamp=TIMESTAMP, parameters=PARAMETERS
         )
+
+    _write_flat_files(tmp_path)
+    (tmp_path / "exposures.csv").write_text(
+        "identifier,identifier_kind,MKT,SIZE\n"
+        f"{SYNTHETIC_ISIN},ISIN,0_2,0.5\n"
+        f"{SYNTHETIC_ISIN_B},ISIN,1.0,-0.5\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(schema.SchemaError, match="numeric"):
+        adapters.FlatFileAdapter(tmp_path).load_factor_model(
+            as_of=AS_OF, timestamp=TIMESTAMP, parameters=PARAMETERS
+        )
+
+    _write_flat_files(tmp_path)
+    (tmp_path / "factor_model.json").write_text(
+        '{"return_unit": "decimal", "return_unit": "percent", "annualisation_factor": 1.0}',
+        encoding="utf-8",
+    )
+    with pytest.raises(schema.SchemaError, match="duplicate"):
+        adapters.FlatFileAdapter(tmp_path).load_factor_model(
+            as_of=AS_OF, timestamp=TIMESTAMP, parameters=PARAMETERS
+        )

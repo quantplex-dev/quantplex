@@ -483,6 +483,130 @@ def test_annualisation_accepts_integral_and_rejects_extremes() -> None:
         schema.parse_annualisation_factor(1e308)
 
 
+def test_plain_holdings_reject_canonical_duplicate_identifiers() -> None:
+    schema = _schema()
+    pd = pytest.importorskip("pandas")
+    holdings = pd.DataFrame(
+        {"weight": [0.3, 0.3]},
+        index=pd.Index([SYNTHETIC_ISIN, f" {SYNTHETIC_ISIN.lower()} "], name="identifier"),
+    )
+    with pytest.raises(schema.AlignmentError, match="unique"):
+        _bundle().total_risk(
+            holdings,
+            return_unit="decimal",
+            annualisation_factor=1.0,
+            timestamp=TIMESTAMP,
+            parameters=PARAMETERS,
+        )
+
+
+def test_factor_return_hashes_ignore_datetime_resolution() -> None:
+    schema = _schema()
+    pd = pytest.importorskip("pandas")
+    bundles = []
+    for unit in ("ns", "us", "s"):
+        returns = factor_returns_frame()
+        returns.index = pd.DatetimeIndex(returns.index).astype(f"datetime64[{unit}]")
+        returns.index.name = "date"
+        bundles.append(_bundle(factor_returns=returns))
+    first = bundles[0]
+    for other in bundles[1:]:
+        assert schema.hash_table(first.factor_returns) == schema.hash_table(other.factor_returns)
+        assert first == other
+        assert hash(first) == hash(other)
+
+
+def test_large_universe_measurement_is_linear() -> None:
+    pd = pytest.importorskip("pandas")
+    count = 2000
+    identifiers = [f"QPX{index:04d}" for index in range(count)]
+    exposures = pd.DataFrame(
+        {
+            "identifier_kind": ["TICKER"] * count,
+            "MKT": [1.0] * count,
+            "SIZE": [0.0] * count,
+        },
+        index=pd.Index(identifiers, name="identifier"),
+    )
+    specific = pd.DataFrame(
+        {"identifier_kind": ["TICKER"] * count, "specific_risk": [0.10] * count},
+        index=pd.Index(identifiers, name="identifier"),
+    )
+    holdings = pd.DataFrame(
+        {"weight": [1.0 / count] * count},
+        index=pd.Index(identifiers, name="identifier"),
+    )
+    bundle = _bundle(exposures=exposures, specific_risk=specific)
+    started = __import__("time").perf_counter()
+    report = bundle.total_risk(
+        holdings,
+        return_unit="decimal",
+        annualisation_factor=1.0,
+        timestamp=TIMESTAMP,
+        parameters=PARAMETERS,
+    )
+    elapsed = __import__("time").perf_counter() - started
+    assert report.total_variance > 0.0
+    assert elapsed < 1.0
+
+
+def test_near_psd_levered_hedge_clamps_tiny_negative_variance() -> None:
+    pd = pytest.importorskip("pandas")
+    covariance = factor_covariance_frame()
+    covariance.loc[:, :] = [[1.0, 1.0], [1.0, 1.0 - 1e-11]]
+    exposures = exposures_frame()
+    exposures["MKT"] = [5.0, 0.0]
+    exposures["SIZE"] = [-5.0, 0.0]
+    bundle = _bundle(factor_covariance=covariance, exposures=exposures)
+    holdings = pd.DataFrame(
+        {"weight": [1.0, 0.0]},
+        index=exposures.index,
+    )
+    report = bundle.total_risk(
+        holdings,
+        return_unit="decimal",
+        annualisation_factor=1.0,
+        timestamp=TIMESTAMP,
+        parameters=PARAMETERS,
+    )
+    assert report.systematic_variance == 0.0
+
+
+def test_float64_na_propagates_and_intraday_factor_returns_are_rejected() -> None:
+    schema = _schema()
+    pd = pytest.importorskip("pandas")
+    holdings = holdings_weights_frame().astype({"weight": "Float64"})
+    holdings.loc[SYNTHETIC_ISIN, "weight"] = pd.NA
+    propagated = _bundle(on_missing="propagate").total_risk(
+        holdings,
+        return_unit="decimal",
+        annualisation_factor=1.0,
+        timestamp=TIMESTAMP,
+        parameters=PARAMETERS,
+        on_missing="propagate",
+    )
+    assert pd.isna(propagated.total_variance)
+
+    returns = factor_returns_frame()
+    returns.index = pd.DatetimeIndex(
+        ["2026-12-17 00:00:00", "2026-12-18 23:59:00"],
+        name="date",
+    )
+    with pytest.raises(schema.SchemaError, match="midnight"):
+        _bundle(
+            factor_returns=returns,
+            as_of=pd.Timestamp("2026-12-18 09:00:00", tz="UTC"),
+        )
+
+
+def test_mismatched_identifier_kind_is_rejected() -> None:
+    schema = _schema()
+    specific = specific_risk_frame()
+    specific.loc[SYNTHETIC_ISIN, "identifier_kind"] = "TICKER"
+    with pytest.raises(schema.AlignmentError, match="identifier_kind"):
+        _bundle(specific_risk=specific)
+
+
 def test_factor_returns_reject_lookahead_and_unsorted_dates() -> None:
     schema = _schema()
     pd = pytest.importorskip("pandas")

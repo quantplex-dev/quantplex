@@ -318,6 +318,7 @@ class FactorModelBundle:
         frozen_cov = cov_spec.validate(factor_covariance, on_missing=policy)
         frozen_exp = exp_spec.validate(canonical_exp, on_missing=policy)
         frozen_ret = ret_spec.validate(factor_returns, on_missing=policy)
+        frozen_ret = _canonical_factor_return_dates(frozen_ret)
         frozen_spec = spec_spec.validate(canonical_spec, on_missing=policy)
         frozen_spec = _align_specific_risk(frozen_exp, frozen_spec)
         _stamp_units(frozen_cov, cov_spec)
@@ -717,6 +718,22 @@ class FactorModelBundle:
             and self._run == other._run
         )
 
+    def __hash__(self) -> int:
+        return hash(
+            (
+                self._run.record_hash,
+                hash_table(self._exposures),
+                hash_table(self._factor_returns),
+                hash_table(self._factor_covariance),
+                hash_table(self._specific_risk),
+                snapshot_as_of(self._as_of),
+                self._factors,
+                self._return_unit.value,
+                self._annualisation_factor,
+                self._on_missing,
+            )
+        )
+
 
 def parse_return_unit(value: object) -> ReturnUnit:
     """Return ``value`` as a :class:`ReturnUnit`."""
@@ -852,6 +869,13 @@ def _align_specific_risk(exposures: pd.DataFrame, specific_risk: pd.DataFrame) -
         raise AlignmentError("exposures and specific risk must share the same identifiers")
     aligned = specific_risk.reindex(exposures.index)
     aligned.index.name = "identifier"
+    for identifier in exposures.index:
+        exposure_kind = str(exposures.loc[identifier, "identifier_kind"])
+        specific_kind = str(aligned.loc[identifier, "identifier_kind"])
+        if exposure_kind != specific_kind:
+            raise AlignmentError(
+                f"exposures and specific risk must use the same identifier_kind for {identifier}"
+            )
     return aligned
 
 
@@ -893,12 +917,21 @@ def _validate_alignment(
         raise SchemaError("factor returns index must be a DatetimeIndex")
 
 
+def _canonical_factor_return_dates(factor_returns: pd.DataFrame) -> pd.DataFrame:
+    copied = copy_frame(factor_returns)
+    index = pd.DatetimeIndex(copied.index)
+    copied.index = pd.DatetimeIndex(index.astype("datetime64[ns]"), name=index.name or "date")
+    return copied
+
+
 def _validate_factor_return_dates(factor_returns: pd.DataFrame, as_of: date | pd.Timestamp) -> None:
     if factor_returns.empty:
         raise SchemaError("factor returns must be non-empty")
     index = factor_returns.index
     if not isinstance(index, pd.DatetimeIndex):
         raise SchemaError("factor returns index must be a DatetimeIndex")
+    if not bool(index.normalize().equals(index)):
+        raise SchemaError("factor returns dates must be midnight calendar dates")
     if not bool(index.is_monotonic_increasing):
         raise SchemaError("factor returns dates must be monotonic ascending")
     last = pd.Timestamp(index.max())
@@ -1025,15 +1058,21 @@ def _holding_weights(
         _validate_plain_weights(weights["weight"])
     else:
         raise SchemaError("holdings must be Positions or a DataFrame with a weight column")
-    if weights.index.name != "identifier":
-        weights.index.name = "identifier"
-    if not bool(weights.index.is_unique):
-        raise AlignmentError("holding identifiers must be unique")
     labels: list[str] = []
-    for identifier in weights.index:
+    kinds = (
+        holdings["identifier_kind"]
+        if isinstance(holdings, pd.DataFrame) and ("identifier_kind" in holdings.columns)
+        else None
+    )
+    for offset, identifier in enumerate(weights.index):
         if not isinstance(identifier, str):
             raise IdentifierError("holding index labels must be identifier strings")
-        labels.append(identifier.strip().upper())
+        if kinds is not None:
+            labels.append(validate_identifier(identifier, str(kinds.iloc[offset])).value)
+        else:
+            labels.append(identifier.strip().upper())
+    if len(labels) != len(set(labels)):
+        raise AlignmentError("holding identifiers must be unique")
     weights.index = pd.Index(labels, name="identifier")
     if policy == "raise" and bool(weights["weight"].isna().any()):
         raise MissingDataError("weight")
@@ -1045,7 +1084,7 @@ def _validate_plain_weights(series: pd.Series) -> None:
     if dtype not in {"float64", "Float64"}:
         raise SchemaError("column 'weight': dtype must be float64")
     for value in series.tolist():
-        if value is None or (isinstance(value, float) and math.isnan(value)):
+        if _is_missing_weight(value):
             continue
         if isinstance(value, bool) or not isinstance(value, (int, float, np.floating)):
             raise SchemaError("column 'weight': values must be finite decimal weights")
@@ -1056,6 +1095,16 @@ def _validate_plain_weights(series: pd.Series) -> None:
             raise SchemaError(
                 "column 'weight': weight must be a decimal fraction, not a percent-scale value"
             )
+
+
+def _is_missing_weight(value: object) -> bool:
+    if value is None or value is pd.NA:
+        return True
+    try:
+        missing = pd.isna(value)
+    except (TypeError, ValueError):
+        return False
+    return bool(missing) if isinstance(missing, (bool, np.bool_)) else False
 
 
 def _missing_column(weights: pd.Series, exposures: pd.DataFrame, specific: pd.Series) -> str | None:
@@ -1079,7 +1128,8 @@ def _portfolio_risk(
     on_missing: str,
 ) -> _MeasuredRisk:
     holding_ids = [str(label) for label in weights.index]
-    missing_ids = [label for label in holding_ids if label not in set(map(str, exposures.index))]
+    model_ids = set(map(str, exposures.index))
+    missing_ids = [label for label in holding_ids if label not in model_ids]
     if missing_ids:
         joined = ", ".join(missing_ids)
         raise AlignmentError(f"factor model is missing identifiers: {joined}")
@@ -1114,7 +1164,16 @@ def _portfolio_risk(
     systematic = float(factor_exposure.T @ cov @ factor_exposure)
     specific = float(np.sum(np.square(weight_vec * specific_vec)))
     total = systematic + specific
-    scale = max(_matrix_scale(cov), abs(systematic), abs(specific), abs(total), 0.0)
+    exposure_norm_sq = float(factor_exposure @ factor_exposure)
+    cov_scale = _matrix_scale(cov)
+    scale = max(
+        cov_scale,
+        abs(systematic),
+        abs(specific),
+        abs(total),
+        exposure_norm_sq * cov_scale,
+        0.0,
+    )
     systematic = _clean_variance(systematic, scale=scale, label="systematic variance")
     specific = _clean_variance(specific, scale=scale, label="specific variance")
     total = _clean_variance(total, scale=scale, label="total variance")

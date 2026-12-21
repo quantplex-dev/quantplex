@@ -58,7 +58,7 @@ The effect of filling or skipping a gap, measured with pandas and NumPy, is {ref
 
 `quantplex.risk.schema` holds the read-only table contracts. Importing it requires the `risk` extra.
 
-A `FactorModelBundle` holds exposures, factor returns, factor covariance, and specific risk. `specific_risk` is volatility, not variance. Covariance must be symmetric and positive semi-definite. Identifiers and factor names must align, and `specific_risk` is aligned to exposures by identifier. The bundle declares a return unit and a covariance annualisation factor in periods per year (`1` annual, `252` daily). Mixing declared decimal and percent units, or mixing horizons, raises. The library does not infer a unit from value magnitudes. `total_risk` and `decompose` report systematic plus specific variance and attach a `RunRecord` to the output tables.
+A `FactorModelBundle` holds exposures, factor returns, factor covariance, and specific risk. `specific_risk` is volatility, not variance. Covariance must be symmetric and positive semi-definite. Identifiers and factor names must align, and `specific_risk` is aligned to exposures by identifier. The bundle declares a return unit and a covariance annualisation factor in periods per year (`1` annual, `252` daily). Mixing declared decimal and percent units, or mixing horizons, raises. The library does not infer a unit from value magnitudes. `total_risk` and `decompose` report systematic plus specific variance and attach a `RunRecord` to the output tables. A plain holdings table must supply finite decimal weights; a magnitude above 5 is rejected as a percent-scale value.
 
 `quantplex.risk.adapters` defines the positions and factor-model protocols used by Phase 1 measurement, plus a vendor-neutral flat-file adapter.
 
