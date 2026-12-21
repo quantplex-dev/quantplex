@@ -12,6 +12,8 @@ generated module page to ``api/_generated/`` when the docs are built.
 ``quantplex.risk`` is a namespace. Its framework subpackages are lazy. The
 generated module page lists them when the docs are built with the ``risk``
 extra installed. ``quantplex.risk.schema`` documents the table contracts.
+``quantplex.risk.tracking`` documents tracking error and three-way P&L
+attribution.
 This release has no book-core calculation functions.
 
 .. autosummary::
@@ -44,5 +46,11 @@ Schema contracts exported by ``quantplex.risk.schema``:
    quantplex.risk.schema.list_from_series
    quantplex.risk.schema.column_sum
    quantplex.risk.schema.check_on_missing
+   quantplex.risk.tracking.book_pnl
+   quantplex.risk.tracking.pnl_attribution
+   quantplex.risk.tracking.tracking_error
+   quantplex.risk.tracking.BookPnlReport
+   quantplex.risk.tracking.PnlAttributionReport
+   quantplex.risk.tracking.TrackingErrorReport
 
 The version constant is :ref:`quantplex-version`.

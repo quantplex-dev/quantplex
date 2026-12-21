@@ -12,6 +12,7 @@ The same notes are in the repository file `CHANGELOG.md`.
 
 - `quantplex.risk` imports with the standard library only. Framework subpackages load on access and name the `quantplex[risk]` install when that extra is missing. Book-core calculations are unchanged: this release still has none. The flat names reserved for them are recorded in the conventions.
 - `quantplex.risk.schema` defines frozen contracts for positions and ETF constituents, `TableSpec` column units, identifier labels, and `RunRecord` provenance. Importing the subpackage still requires the `risk` extra. Run records are immutable, table hashes are canonical across pandas versions, and identifier labels are stored in canonical form.
+- `quantplex.risk.tracking` measures independent live, target, and simulated P&L in base currency, the three telescoping attribution effects, an explicit unexplained ledger row, and annualised tracking error for `L-T`, `L-S`, and `S-T`. FX translation, return unit, annualisation factor, and `ddof` are declared. Importing the subpackage requires the `risk` extra.
 
 (changelog-0-0-2)=
 ## 0.0.2 - 2026-12-09

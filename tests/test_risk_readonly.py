@@ -175,6 +175,30 @@ def test_package_source_does_not_import_allocation_solvers() -> None:
     assert offenders == []
 
 
+def test_tracking_public_names_stay_read_only() -> None:
+    from quantplex.risk._optional import risk_extra_installed
+
+    if not risk_extra_installed():
+        import pytest
+
+        pytest.skip("quantplex[risk] is not installed")
+    import quantplex.risk.tracking as tracking
+
+    blocked = (
+        "optimize",
+        "rebalance",
+        "allocate",
+        "build_portfolio",
+        "target_weight",
+        "order",
+        "hedge",
+    )
+    for name in tracking.__all__:
+        lowered = name.lower()
+        assert not any(token in lowered for token in blocked), name
+        assert lowered not in {"trade", "trades"}
+
+
 def test_resolved_risk_tree_has_no_allocation_solvers() -> None:
     closure = _runtime_closure()
     assert closure.isdisjoint(FORBIDDEN_DISTRIBUTIONS)
