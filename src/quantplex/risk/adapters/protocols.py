@@ -6,6 +6,9 @@ reports stay undefined until a module needs them.
 
 The protocols are vendor-neutral. They load the table contracts in
 :mod:`quantplex.risk.schema`. They do not name a commercial feed.
+
+``@runtime_checkable`` checks method names only. It does not check
+argument names, types, or return values.
 """
 
 from __future__ import annotations

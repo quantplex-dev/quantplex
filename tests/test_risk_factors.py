@@ -276,3 +276,220 @@ def test_factor_public_names_stay_read_only() -> None:
     bundle = _bundle()
     for name in ("optimize", "target_weights", "rebalance"):
         assert not hasattr(bundle, name)
+
+
+def test_permuted_specific_risk_aligns_by_identifier() -> None:
+    bundle = _bundle(specific_risk=specific_risk_frame().iloc[::-1])
+    holdings = holdings_weights_frame()
+    total = bundle.total_risk(
+        holdings,
+        return_unit="decimal",
+        annualisation_factor=1.0,
+        timestamp=TIMESTAMP,
+        parameters=PARAMETERS,
+    )
+    decomposed = bundle.decompose(
+        holdings,
+        return_unit="decimal",
+        annualisation_factor=1.0,
+        timestamp=TIMESTAMP,
+        parameters=PARAMETERS,
+    )
+    assert total.specific_variance == pytest.approx(SPECIFIC)
+    assert decomposed.total_variance == pytest.approx(TOTAL)
+    subset = holdings.iloc[[1]]
+    subset_report = bundle.total_risk(
+        subset,
+        return_unit="decimal",
+        annualisation_factor=1.0,
+        timestamp=TIMESTAMP,
+        parameters=PARAMETERS,
+    )
+    # weight 0.4 on ISIN_B: exposure (0.4, -0.2); specific (0.4*0.10)^2
+    assert subset_report.systematic_variance == pytest.approx(0.4**2 * 0.04 + (-0.2) ** 2 * 0.01)
+    assert subset_report.specific_variance == pytest.approx((0.4 * 0.10) ** 2)
+
+
+def test_declared_units_are_enforced_and_magnitudes_are_not_guessed() -> None:
+    schema = _schema()
+    covariance = factor_covariance_frame()
+    covariance.attrs["quantplex_units"] = {"MKT": "percent_variance", "SIZE": "percent_variance"}
+    with pytest.raises(schema.UnitError, match="MKT"):
+        _bundle(factor_covariance=covariance)
+    specific = specific_risk_frame()
+    specific["specific_risk"] = [20.0, 10.0]
+    bundle = _bundle(specific_risk=specific)
+    assert bundle.return_unit.value == "decimal"
+    report = bundle.total_risk(
+        holdings_weights_frame(),
+        return_unit="decimal",
+        annualisation_factor=1.0,
+        timestamp=TIMESTAMP,
+        parameters=PARAMETERS,
+    )
+    assert report.specific_variance == pytest.approx((0.6 * 20.0) ** 2 + (0.4 * 10.0) ** 2)
+
+
+def test_percent_bundle_uses_percent_moment_units() -> None:
+    schema = _schema()
+    percent = _bundle().convert_return_unit("percent", timestamp=TIMESTAMP, parameters=PARAMETERS)
+    assert percent.factor_covariance.attrs["quantplex_units"]["MKT"] == "percent_variance"
+    assert percent.specific_risk.attrs["quantplex_units"]["specific_risk"] == "percent_volatility"
+    report = percent.decompose(
+        holdings_weights_frame(),
+        return_unit="percent",
+        annualisation_factor=1.0,
+        timestamp=TIMESTAMP,
+        parameters=PARAMETERS,
+    )
+    assert report.summary.attrs["quantplex_units"]["total_variance"] == "percent_variance"
+    assert report.contributions is not None
+    assert report.contributions.attrs["quantplex_units"]["variance_contribution"] == (
+        "percent_variance"
+    )
+    assert report.run.parameters["return_unit"] == "percent"
+    assert report.run.parameters["annualisation_factor"] == 1.0
+    assert report.run.as_of == "2026-12-18"
+    schema.verify_run_record(report.summary)
+
+
+def test_scale_invariant_covariance_and_conversion_stability() -> None:
+    schema = _schema()
+    tiny = factor_covariance_frame()
+    tiny.loc[:, :] = [[1e-11, 1.5e-11], [1.5e-11, 1e-11]]
+    with pytest.raises(schema.CovarianceError, match="positive semi-definite"):
+        _bundle(factor_covariance=tiny)
+
+    zero = factor_covariance_frame()
+    zero.loc[:, :] = 0.0
+    _bundle(factor_covariance=zero).validate()
+
+    rank_deficient = factor_covariance_frame()
+    rank_deficient.loc[:, :] = [[0.04, 0.04], [0.04, 0.04]]
+    bundle = _bundle(factor_covariance=rank_deficient)
+    bundle.validate()
+    report = bundle.total_risk(
+        holdings_weights_frame(),
+        return_unit="decimal",
+        annualisation_factor=1.0,
+        timestamp=TIMESTAMP,
+        parameters=PARAMETERS,
+    )
+    assert report.total_variance >= 0.0
+    assert report.total_volatility == pytest.approx(report.total_variance**0.5)
+
+    converted = _bundle().convert_return_unit("percent", timestamp=TIMESTAMP, parameters=PARAMETERS)
+    converted.validate()
+    restored = converted.convert_return_unit("decimal", timestamp=TIMESTAMP, parameters=PARAMETERS)
+    restored.validate()
+    assert restored.factor_covariance.loc["MKT", "MKT"] == pytest.approx(0.04)
+
+
+def test_plain_holdings_reject_bad_weights_and_on_missing_is_explicit() -> None:
+    schema = _schema()
+    pd = pytest.importorskip("pandas")
+    bundle = _bundle()
+    bad_inf = holdings_weights_frame()
+    bad_inf.loc[SYNTHETIC_ISIN, "weight"] = float("inf")
+    with pytest.raises(schema.SchemaError, match="finite"):
+        bundle.total_risk(
+            bad_inf,
+            return_unit="decimal",
+            annualisation_factor=1.0,
+            timestamp=TIMESTAMP,
+            parameters=PARAMETERS,
+        )
+    bad_str = holdings_weights_frame()
+    bad_str["weight"] = ["0.6", "0.4"]
+    with pytest.raises(schema.SchemaError, match="float64|decimal"):
+        bundle.total_risk(
+            bad_str,
+            return_unit="decimal",
+            annualisation_factor=1.0,
+            timestamp=TIMESTAMP,
+            parameters=PARAMETERS,
+        )
+    bad_bool = pd.DataFrame(
+        {"weight": [True, False]},
+        index=holdings_weights_frame().index,
+    )
+    with pytest.raises(schema.SchemaError, match="float64|decimal"):
+        bundle.total_risk(
+            bad_bool,
+            return_unit="decimal",
+            annualisation_factor=1.0,
+            timestamp=TIMESTAMP,
+            parameters=PARAMETERS,
+        )
+    bad_pct = holdings_weights_frame()
+    bad_pct.loc[SYNTHETIC_ISIN, "weight"] = 60.0
+    with pytest.raises(schema.SchemaError, match="percent-scale"):
+        bundle.total_risk(
+            bad_pct,
+            return_unit="decimal",
+            annualisation_factor=1.0,
+            timestamp=TIMESTAMP,
+            parameters=PARAMETERS,
+        )
+
+    missing = holdings_weights_frame()
+    missing.loc[SYNTHETIC_ISIN, "weight"] = pd.NA
+    with pytest.raises(schema.MissingDataError, match="weight"):
+        bundle.total_risk(
+            missing,
+            return_unit="decimal",
+            annualisation_factor=1.0,
+            timestamp=TIMESTAMP,
+            parameters=PARAMETERS,
+        )
+    propagated = _bundle(on_missing="propagate").total_risk(
+        missing,
+        return_unit="decimal",
+        annualisation_factor=1.0,
+        timestamp=TIMESTAMP,
+        parameters=PARAMETERS,
+        on_missing="propagate",
+    )
+    assert pd.isna(propagated.total_variance)
+
+
+def test_positions_as_of_must_match_bundle() -> None:
+    schema = _schema()
+    from datetime import date
+
+    positions = schema.Positions.from_table(
+        positions_frame(),
+        as_of=date(2026, 12, 17),
+        timestamp=TIMESTAMP,
+        parameters=PARAMETERS,
+    )
+    with pytest.raises(schema.AlignmentError, match="as_of"):
+        _bundle().total_risk(
+            positions,
+            return_unit="decimal",
+            annualisation_factor=1.0,
+            timestamp=TIMESTAMP,
+            parameters=PARAMETERS,
+        )
+
+
+def test_annualisation_accepts_integral_and_rejects_extremes() -> None:
+    schema = _schema()
+    np = pytest.importorskip("numpy")
+    assert schema.parse_annualisation_factor(np.int64(252)) == 252.0
+    with pytest.raises(schema.AnnualisationError):
+        schema.parse_annualisation_factor(1e-300)
+    with pytest.raises(schema.AnnualisationError):
+        schema.parse_annualisation_factor(1e308)
+
+
+def test_factor_returns_reject_lookahead_and_unsorted_dates() -> None:
+    schema = _schema()
+    pd = pytest.importorskip("pandas")
+    future = factor_returns_frame()
+    future.index = pd.DatetimeIndex(["2026-12-18", "2026-12-19"], name="date")
+    with pytest.raises(schema.SchemaError, match="after as_of"):
+        _bundle(factor_returns=future)
+    unsorted = factor_returns_frame().iloc[::-1]
+    with pytest.raises(schema.SchemaError, match="monotonic"):
+        _bundle(factor_returns=unsorted)

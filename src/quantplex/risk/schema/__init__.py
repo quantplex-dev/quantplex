@@ -49,6 +49,7 @@ from quantplex.risk.schema.factors import factor_covariance_spec as factor_covar
 from quantplex.risk.schema.factors import factor_returns_spec as factor_returns_spec
 from quantplex.risk.schema.factors import parse_annualisation_factor as parse_annualisation_factor
 from quantplex.risk.schema.factors import parse_return_unit as parse_return_unit
+from quantplex.risk.schema.factors import specific_risk_spec as specific_risk_spec
 from quantplex.risk.schema.ids import Identifier as Identifier
 from quantplex.risk.schema.ids import IdentifierKind as IdentifierKind
 from quantplex.risk.schema.ids import validate_identifier as validate_identifier
@@ -123,6 +124,7 @@ __all__ = [
     "require_compatible_as_of",
     "require_utc_timestamp",
     "series_from_list",
+    "specific_risk_spec",
     "validate_identifier",
     "verify_run_record",
 ]

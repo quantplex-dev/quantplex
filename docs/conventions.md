@@ -58,11 +58,11 @@ The effect of filling or skipping a gap, measured with pandas and NumPy, is {ref
 
 `quantplex.risk.schema` holds the read-only table contracts. Importing it requires the `risk` extra.
 
-A `FactorModelBundle` holds exposures, factor returns, factor covariance, and specific risk. Covariance must be symmetric and positive semi-definite. Identifiers and factor names must align. The bundle declares a return unit and a covariance annualisation factor. Mixing decimal and percent units, or mixing horizons, raises. `total_risk` and `decompose` report systematic plus specific variance and attach a `RunRecord` to the output tables.
+A `FactorModelBundle` holds exposures, factor returns, factor covariance, and specific risk. `specific_risk` is volatility, not variance. Covariance must be symmetric and positive semi-definite. Identifiers and factor names must align, and `specific_risk` is aligned to exposures by identifier. The bundle declares a return unit and a covariance annualisation factor in periods per year (`1` annual, `252` daily). Mixing declared decimal and percent units, or mixing horizons, raises. The library does not infer a unit from value magnitudes. `total_risk` and `decompose` report systematic plus specific variance and attach a `RunRecord` to the output tables.
 
 `quantplex.risk.adapters` defines the positions and factor-model protocols used by Phase 1 measurement, plus a vendor-neutral flat-file adapter.
 
-A `TableSpec` declares, for every column, the name, dtype, nullability, and an explicit unit. Units include a currency amount, a decimal return, a percent return, shares, a weight as a decimal fraction, a factor exposure, a variance, and a volatility. Validation also checks index uniqueness and timezone. Errors name the column or the constraint.
+A `TableSpec` declares, for every column, the name, dtype, nullability, and an explicit unit. Units include a currency amount, a decimal return, a percent return, shares, a weight as a decimal fraction, a factor exposure, a decimal variance or volatility, and a percent variance or volatility. Validation also checks index uniqueness and timezone. Errors name the column or the constraint.
 
 `Positions` and `Constituents` are frozen. Construction copies the caller's frame and marks the stored copy read-only, including after the run record is attached. Access returns a fresh copy, so mutating the source frame or a returned frame does not change the contract.
 

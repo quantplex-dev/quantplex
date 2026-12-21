@@ -113,6 +113,7 @@ def test_percent_vs_decimal_units_naive_result() -> None:
     assert results["variance_ratio"] == pytest.approx(10_000.0)
     assert results["volatility_ratio"] == pytest.approx(100.0)
     assert results["decimal_total_variance"] == pytest.approx(0.08)
+    assert results["naive_mixed_variance"] == pytest.approx(400.04)
     if results["risk_extra"]:
         assert results["schema_caught_mismatch"]
         assert "return unit" in str(results["schema_message"])
@@ -126,9 +127,11 @@ def test_units_pitfall_page_quotes_the_example() -> None:
         "20 percent",
         "specific variance of 0.04",
         "specific variance of 400",
+        "mixed variance is 400.04",
         "10,000",
         "volatility is wrong by 100",
         "return unit must be decimal",
+        "does not infer a unit from that magnitude",
         "examples/pitfalls/percent_vs_decimal_units.py",
     ):
         assert snippet in text, snippet

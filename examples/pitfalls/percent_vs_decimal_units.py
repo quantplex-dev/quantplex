@@ -7,8 +7,9 @@ by 100 squared, which is 10,000, and multiplies volatility by 100.
     python examples/pitfalls/percent_vs_decimal_units.py
 
 The figures are the ones quoted in docs/chapters/factor-model.md.
-``quantplex.risk`` rejects a unit mismatch when the ``risk`` extra is
-installed. The naive arithmetic uses NumPy only.
+``quantplex.risk`` rejects a declared unit mismatch when the ``risk``
+extra is installed. It does not infer a unit from the magnitude of a
+value. The naive arithmetic uses NumPy only.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ SPECIFIC_VARIANCE_DECIMAL = DECIMAL_VOL * DECIMAL_VOL
 TOTAL_VARIANCE_DECIMAL = FACTOR_VARIANCE_DECIMAL + SPECIFIC_VARIANCE_DECIMAL
 TOTAL_VOL_DECIMAL = float(np.sqrt(TOTAL_VARIANCE_DECIMAL))
 
-NAIVE_PERCENT_VARIANCE = FACTOR_VARIANCE_DECIMAL * 100.0 + PERCENT_VOL * PERCENT_VOL
+NAIVE_PERCENT_VARIANCE = FACTOR_VARIANCE_DECIMAL + PERCENT_VOL * PERCENT_VOL
 VARIANCE_RATIO = (PERCENT_VOL * PERCENT_VOL) / SPECIFIC_VARIANCE_DECIMAL
 VOL_RATIO = PERCENT_VOL / DECIMAL_VOL
 
@@ -114,10 +115,15 @@ def _schema_rejects_percent_mismatch() -> tuple[bool, str]:
     return False, ""
 
 
+def _fmt(value: object) -> str:
+    return f"{float(value):.2f}"
+
+
 def main() -> None:
     results = naive_results()
     assert math.isclose(float(results["decimal_specific_variance"]), 0.04)
     assert math.isclose(float(results["naive_percent_specific_variance"]), 400.0)
+    assert math.isclose(float(results["naive_mixed_variance"]), 400.04)
     assert math.isclose(float(results["variance_ratio"]), 10_000.0)
     assert math.isclose(float(results["volatility_ratio"]), 100.0)
     assert math.isclose(float(results["decimal_total_variance"]), 0.08)
@@ -125,15 +131,17 @@ def main() -> None:
         assert results["schema_caught_mismatch"]
         assert "return unit" in str(results["schema_message"])
         assert importlib.util.find_spec("quantplex.risk.schema") is not None
-    print("decimal specific variance", results["decimal_specific_variance"])
+    print("decimal specific variance", _fmt(results["decimal_specific_variance"]))
     print(
-        "percent specific variance if units are mixed", results["naive_percent_specific_variance"]
+        "percent specific variance if units are mixed",
+        _fmt(results["naive_percent_specific_variance"]),
     )
-    print("variance ratio", results["variance_ratio"])
-    print("volatility ratio", results["volatility_ratio"])
-    print("decimal total variance", results["decimal_total_variance"])
+    print("naive mixed variance", _fmt(results["naive_mixed_variance"]))
+    print("variance ratio", _fmt(results["variance_ratio"]))
+    print("volatility ratio", _fmt(results["volatility_ratio"]))
+    print("decimal total variance", _fmt(results["decimal_total_variance"]))
     if results["risk_extra"]:
-        print("quantplex.risk rejected the unit mismatch:", results["schema_message"])
+        print("quantplex.risk rejected the declared unit mismatch:", results["schema_message"])
     else:
         print("quantplex[risk] is not installed; schema catch skipped")
 

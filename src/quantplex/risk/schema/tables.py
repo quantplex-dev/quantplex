@@ -50,8 +50,9 @@ class Unit(StrEnum):
     decimal return, not a percent return. ``PERCENT_RETURN`` is a percent
     return. ``CURRENCY_AMOUNT`` is an amount in the row's currency.
     ``SHARES`` is a share quantity. ``FACTOR_EXPOSURE`` is a dimensionless
-    factor loading. ``VARIANCE`` and ``VOLATILITY`` follow the bundle's
-    declared return unit and annualisation factor.
+    factor loading. ``VARIANCE`` and ``VOLATILITY`` are decimal-return
+    second and first moments. ``PERCENT_VARIANCE`` and
+    ``PERCENT_VOLATILITY`` are the matching percent-return moments.
     """
 
     CURRENCY_AMOUNT = "currency_amount"
@@ -65,6 +66,8 @@ class Unit(StrEnum):
     FACTOR_EXPOSURE = "factor_exposure"
     VARIANCE = "variance"
     VOLATILITY = "volatility"
+    PERCENT_VARIANCE = "percent_variance"
+    PERCENT_VOLATILITY = "percent_volatility"
 
 
 @dataclass(frozen=True)
