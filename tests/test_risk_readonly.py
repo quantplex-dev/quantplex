@@ -54,6 +54,13 @@ FORBIDDEN_IMPORTS = {
     "skfolio",
 }
 SCIPY_SOLVERS = {"linprog", "milp"}
+# R1 permits scipy.optimize only in allow-listed measurement modules.
+# Implied-vol root finding lives in iv.py. Diagnostic SVI fitting lives in
+# surface.py. Allocation solvers stay forbidden in every module.
+SCIPY_OPTIMIZE_ALLOWLIST = {
+    SRC / "risk" / "derivatives" / "iv.py",
+    SRC / "risk" / "derivatives" / "surface.py",
+}
 
 
 def _normalize(name: str) -> str:
@@ -114,10 +121,35 @@ def _import_string(node: ast.AST) -> str | None:
     return None
 
 
-def solver_violations(source: str) -> list[str]:
+def _uses_scipy_optimize(tree: ast.AST) -> bool:
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "scipy.optimize" or alias.name.startswith("scipy.optimize."):
+                    return True
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            if node.module == "scipy.optimize" or node.module.startswith("scipy.optimize."):
+                return True
+        dotted = _dotted(node)
+        if dotted == "scipy.optimize" or (
+            dotted is not None and dotted.startswith("scipy.optimize.")
+        ):
+            return True
+        target = _import_string(node)
+        if target == "scipy.optimize" or (
+            target is not None and target.startswith("scipy.optimize.")
+        ):
+            return True
+    return False
+
+
+def solver_violations(source: str, *, path: Path | None = None) -> list[str]:
     """Return blocked imports, solver calls, and dynamic imports in ``source``."""
     tree = ast.parse(source)
     found: list[str] = []
+    allowed = path is not None and path.resolve() in {
+        item.resolve() for item in SCIPY_OPTIMIZE_ALLOWLIST
+    }
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -140,13 +172,20 @@ def solver_violations(source: str) -> list[str]:
             top = target.split(".", 1)[0]
             if top in FORBIDDEN_IMPORTS:
                 found.append(f"dynamic {target}")
+    if _uses_scipy_optimize(tree) and not allowed:
+        found.append("scipy.optimize outside the measurement allow-list")
     return found
 
 
 def test_scipy_optimize_is_not_a_forbidden_solver() -> None:
     assert "scipy" not in FORBIDDEN_DISTRIBUTIONS
     assert "scipy" not in FORBIDDEN_IMPORTS
-    assert solver_violations("import scipy.optimize\n") == []
+    allowed = SRC / "risk" / "derivatives" / "surface.py"
+    assert solver_violations("import scipy.optimize\n", path=allowed) == []
+    assert solver_violations("from scipy.optimize import least_squares\n", path=allowed) == []
+    assert solver_violations("import scipy.optimize\n") == [
+        "scipy.optimize outside the measurement allow-list"
+    ]
 
 
 def test_scanner_catches_solvers_and_dynamic_imports() -> None:
@@ -170,9 +209,12 @@ def test_risk_extra_does_not_name_allocation_solvers() -> None:
 def test_package_source_does_not_import_allocation_solvers() -> None:
     offenders: list[str] = []
     for path in SRC.rglob("*.py"):
-        for item in solver_violations(path.read_text(encoding="utf-8")):
+        for item in solver_violations(path.read_text(encoding="utf-8"), path=path):
             offenders.append(f"{path.relative_to(ROOT)}: {item}")
     assert offenders == []
+    surface = SRC / "risk" / "derivatives" / "surface.py"
+    assert surface in SCIPY_OPTIMIZE_ALLOWLIST
+    assert "least_squares" in surface.read_text(encoding="utf-8")
 
 
 def test_resolved_risk_tree_has_no_allocation_solvers() -> None:

@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples"
 PITFALL = EXAMPLES / "pitfalls" / "sharpe_missing_data.py"
 GREEK_UNITS = EXAMPLES / "pitfalls" / "options_greek_units.py"
+DELTA_REVAL = EXAMPLES / "pitfalls" / "delta_vs_full_revaluation.py"
 PAGE = ROOT / "docs" / "chapters" / "risk-adjusted-performance.md"
 DERIVATIVES_PAGE = ROOT / "docs" / "chapters" / "derivatives.md"
 
@@ -68,7 +69,7 @@ def test_examples_run() -> None:
 
     extra = risk_extra_installed()
     for script in scripts:
-        if script.name == "options_greek_units.py" and not extra:
+        if script.name in {"options_greek_units.py", "delta_vs_full_revaluation.py"} and not extra:
             continue
         _eager_public_names()
         runpy.run_path(str(script), run_name="__main__")
@@ -155,5 +156,49 @@ def test_derivatives_page_quotes_the_example() -> None:
         "vega and rho per 1%",
         "Actual365Fixed",
         "1e-10",
+    ):
+        assert snippet in text, snippet
+
+
+def _load_delta_reval():
+    spec = importlib.util.spec_from_file_location("delta_vs_full_revaluation", DELTA_REVAL)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {DELTA_REVAL}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_delta_vs_full_revaluation_example() -> None:
+    _require_example_stack()
+    _require_risk_extra()
+    results = _load_delta_reval().revaluation_results()
+    assert round(results["base_price"], 12) == 9.826297782739
+    assert round(results["spot_only_full"], 12) == -8.137695143025
+    assert round(results["spot_only_delta"], 12) == -12.235262016198
+    assert round(results["spot_only_delta_gamma"], 12) == -8.459332583291
+    assert round(results["vol_only_full"], 12) == 3.790119594773
+    assert results["vol_only_delta"] == 0.0
+    assert results["vol_only_delta_gamma"] == 0.0
+    assert round(results["combined_full"], 12) == -5.534653803733
+    assert round(results["combined_delta"], 12) == -12.235262016198
+    assert round(results["combined_delta_gamma"], 12) == -8.459332583291
+    assert round(results["combined_residual_delta"], 12) == 6.700608212465
+    assert round(results["combined_residual_delta_gamma"], 12) == 2.924678779559
+
+
+def test_derivatives_page_quotes_the_revaluation_example() -> None:
+    text = DERIVATIVES_PAGE.read_text(encoding="utf-8")
+    assert "(derivatives-revaluation-pitfall)=" in text
+    for snippet in (
+        "base price 9.826297782739",
+        "spot -20 percent full pnl -8.137695143025",
+        "spot -20 percent delta pnl -12.235262016198",
+        "spot -20 percent delta-gamma pnl -8.459332583291",
+        "vol +0.10 full pnl 3.790119594773",
+        "vol +0.10 delta pnl 0.000000000000",
+        "combined full pnl -5.534653803733",
+        "combined delta residual 6.700608212465",
+        "combined delta-gamma residual 2.924678779559",
     ):
         assert snippet in text, snippet

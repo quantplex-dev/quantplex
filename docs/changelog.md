@@ -13,6 +13,7 @@ The same notes are in the repository file `CHANGELOG.md`.
 - `quantplex.risk` imports with the standard library only. Framework subpackages load on access and name the `quantplex[risk]` install when that extra is missing. Book-core calculations are unchanged: this release still has none. The flat names reserved for them are recorded in the conventions.
 - `quantplex.risk.schema` defines frozen contracts for positions and ETF constituents, `TableSpec` column units, identifier labels, and `RunRecord` provenance. Importing the subpackage still requires the `risk` extra. Run records are immutable, table hashes are canonical across pandas versions, and identifier labels are stored in canonical form.
 - `quantplex.dates.year_fraction` returns a year fraction for an explicit day count. `quantplex.risk.derivatives` prices European options, reports analytic Greeks with required unit arguments, and solves implied volatility with explicit failure modes. Importing the derivatives subpackage requires the `risk` extra.
+- `quantplex.risk.derivatives` revalues European options on an explicit spot-by-vol grid and reports delta-only and delta-gamma diagnostics beside the full-revaluation P&L. Validate-only SVI checks report raw parameter bounds, Durrleman's butterfly condition, and calendar monotonicity of total variance. Optional `calibrate_svi` is a seeded multi-start diagnostic and then runs the same checks.
 
 (changelog-0-0-2)=
 ## 0.0.2 - 2026-12-09
