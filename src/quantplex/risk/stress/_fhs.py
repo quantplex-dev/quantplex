@@ -204,14 +204,19 @@ class VolatilityForecast:
         table_vol = _as_float(
             self._diagnostics.loc["fit", "forecast_volatility"], label="forecast_volatility"
         )
+        table_variance = _as_float(
+            self._diagnostics.loc["fit", "forecast_variance"], label="forecast_variance"
+        )
         table_mean = _as_float(self._diagnostics.loc["fit", "mean"], label="mean")
         if not _same_number(table_vol, self._forecast_volatility):
             raise StressError("stored forecast volatility does not match the diagnostics table")
-        squared = self._forecast_volatility**2
-        variance_ok = _same_number(self._forecast_variance, squared)
+        if not _same_number(table_variance, self._forecast_variance):
+            raise StressError("stored forecast variance does not match the diagnostics table")
         both_missing = math_isnan(self._forecast_variance) and math_isnan(self._forecast_volatility)
-        if not variance_ok and not both_missing:
-            raise StressError("stored forecast variance does not match the forecast volatility")
+        if not both_missing and not _same_number(
+            math_sqrt(self._forecast_variance), self._forecast_volatility
+        ):
+            raise StressError("stored forecast volatility does not match the forecast variance")
         if not _same_number(table_mean, self._mean):
             raise StressError("stored mean does not match the diagnostics table")
         if hash_returns(self._residuals.rename("return")) != self._residuals_hash:
@@ -346,6 +351,9 @@ class StressReport:
         table_es = _as_float(self._summary.loc["es", "value"], label="es")
         if not _same_number(table_var, self._var) or not _same_number(table_es, self._es):
             raise StressError("stored VaR or ES does not match the summary table")
+        expected = self._var if self._measure == "var" else self._es
+        if not _same_number(self._value, expected):
+            raise StressError("stored value does not match the reported VaR or ES")
         return record
 
 
@@ -856,6 +864,10 @@ def measure_stress(
                     "window_policy": meta["window_policy"],
                     "window": meta["window"],
                     "min_obs": meta["min_obs"],
+                    "decay": meta["decay"],
+                    "mean": meta["mean"],
+                    "dist": meta["dist"],
+                    "maxiter": meta["maxiter"],
                 }
             ),
         },
@@ -907,6 +919,7 @@ def _diagnostics_frame(fit: VolatilityFit, meta: Mapping[str, Any]) -> pd.DataFr
             "converged": [fit.converged],
             "n_obs": [fit.n_obs],
             "forecast_volatility": [fit.forecast_volatility],
+            "forecast_variance": [fit.forecast_variance],
             "mean": [fit.mean],
             "decay": [fit.decay],
             "omega": [fit.omega],
@@ -928,6 +941,7 @@ def _diagnostics_frame(fit: VolatilityFit, meta: Mapping[str, Any]) -> pd.DataFr
             "converged": Unit.LABEL.value,
             "n_obs": Unit.LABEL.value,
             "forecast_volatility": Unit.DECIMAL_RETURN.value,
+            "forecast_variance": "decimal_variance",
             "mean": Unit.DECIMAL_RETURN.value,
             "decay": Unit.LABEL.value,
             "omega": "decimal_variance",

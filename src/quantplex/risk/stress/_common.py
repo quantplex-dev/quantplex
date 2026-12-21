@@ -441,7 +441,7 @@ def merge_input_hashes(
     library_hashes: Mapping[str, str],
     caller_hashes: object,
 ) -> dict[str, str]:
-    """Merge caller hashes. Library-owned keys always win."""
+    """Merge caller hashes. Caller-supplied reserved keys raise an error."""
     merged: dict[str, str] = {}
     if caller_hashes is not None:
         if not isinstance(caller_hashes, Mapping):

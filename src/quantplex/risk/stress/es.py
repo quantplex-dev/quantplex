@@ -93,7 +93,7 @@ def expected_shortfall(
     parameters :
         Optional extra run-record parameters. Library-owned keys win.
     input_hashes :
-        Optional extra input hashes. Library-owned keys win.
+        Optional extra input hashes. Caller-supplied reserved keys raise.
     on_missing :
         ``raise`` or ``propagate``.
     """

@@ -467,7 +467,9 @@ def test_volatility_forecast_verify_detects_tampering() -> None:
     object.__setattr__(forecast, "_forecast_variance", forecast.forecast_variance + 0.01)
     with pytest.raises(stress.StressError, match="forecast variance"):
         forecast.verify()
-    object.__setattr__(forecast, "_forecast_variance", forecast.forecast_volatility**2)
+    object.__setattr__(
+        forecast, "_forecast_variance", forecast.diagnostics.loc["fit", "forecast_variance"]
+    )
     object.__setattr__(forecast, "_mean", forecast.mean + 0.01)
     with pytest.raises(stress.StressError, match="mean"):
         forecast.verify()
@@ -477,6 +479,51 @@ def test_volatility_forecast_verify_detects_tampering() -> None:
     object.__setattr__(forecast, "_residuals", tampered)
     with pytest.raises(stress.StressError, match="residuals"):
         forecast.verify()
+
+
+def test_volatility_forecast_verify_survives_fifty_untampered_fits() -> None:
+    stress = _stress()
+    for seed in range(50):
+        returns = _returns(n=80, seed=seed)
+        as_of = _as_of(returns)
+        ewma = stress.volatility_forecast(
+            returns,
+            model="ewma",
+            as_of=as_of,
+            timestamp=TIMESTAMP,
+            window_policy="expanding",
+            min_obs=20,
+            decay=0.94,
+        )
+        ewma.verify()
+        garch = stress.volatility_forecast(
+            returns,
+            model="garch",
+            as_of=as_of,
+            timestamp=TIMESTAMP,
+            window_policy="expanding",
+            min_obs=20,
+        )
+        garch.verify()
+        object.__setattr__(ewma, "_forecast_variance", ewma.forecast_variance + 1e-6)
+        with pytest.raises(stress.StressError, match="forecast variance"):
+            ewma.verify()
+        object.__setattr__(
+            ewma, "_forecast_variance", ewma.diagnostics.loc["fit", "forecast_variance"]
+        )
+        object.__setattr__(garch, "_forecast_volatility", garch.forecast_volatility + 1e-6)
+        with pytest.raises(stress.StressError, match="forecast volatility"):
+            garch.verify()
+
+
+def test_stress_report_verify_detects_tampered_value() -> None:
+    stress = _stress()
+    returns = _returns(n=90, seed=12)
+    report = stress.value_at_risk(returns, **_kwargs(returns, n_simulations=400))
+    report.verify()
+    object.__setattr__(report, "_value", report.value + 0.01)
+    with pytest.raises(stress.StressError, match="reported VaR or ES"):
+        report.verify()
 
 
 def test_ewma_rejects_garch_only_options_and_nonpositive_maxiter() -> None:
