@@ -12,6 +12,7 @@ silence.
 from __future__ import annotations
 
 import math
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -40,7 +41,7 @@ from quantplex.risk.derivatives._common import (
 )
 from quantplex.risk.derivatives.bsm import model_price
 from quantplex.risk.derivatives.contracts import OPTION_IV_SPEC, canonicalize_contracts
-from quantplex.risk.derivatives.errors import ImpliedVolatilityError
+from quantplex.risk.derivatives.errors import DerivativesError, ImpliedVolatilityError
 from quantplex.risk.derivatives.greeks import analytic_greeks
 from quantplex.risk.schema.provenance import hash_table
 from quantplex.risk.schema.tables import ColumnSpec, TableSpec, Unit
@@ -158,6 +159,10 @@ def _solve_implied_volatility(
     if time_to_expiry <= 0.0:
         return ImpliedVolatilityResult(None, "near_zero_vega", 0)
     vol_max = _vol_max(time_to_expiry)
+    if vol_max <= _VOL_MIN:
+        raise DerivativesError(
+            "time_to_expiry is too large for the implied-volatility volatility bracket"
+        )
     require_model_domain(
         volatility=min(vol_max, 1.0),
         risk_free_rate=risk_free_rate,
@@ -165,26 +170,30 @@ def _solve_implied_volatility(
         borrow_cost=borrow_cost,
         time_to_expiry=time_to_expiry,
     )
+    spot_norm = 1.0
+    strike_norm = require_finite_number(strike / spot, label="strike_norm")
+    price_norm = require_finite_number(market_price / spot, label="price_norm")
+    price_tol = _price_tol(price_norm)
     lower, upper = _no_arbitrage_bounds(
         option_type=kind,
-        spot=spot,
-        strike=strike,
+        spot=spot_norm,
+        strike=strike_norm,
         risk_free_rate=risk_free_rate,
         dividend_yield=dividend_yield,
         borrow_cost=borrow_cost,
         time_to_expiry=time_to_expiry,
     )
-    if market_price < lower - _PRICE_TOL or market_price > upper + _PRICE_TOL:
+    if price_norm < lower - price_tol or price_norm > upper + price_tol:
         return ImpliedVolatilityResult(None, "price_outside_bounds", 0)
-    if market_price <= lower + _PRICE_TOL or market_price >= upper - _PRICE_TOL:
+    if price_norm <= lower + price_tol or price_norm >= upper - price_tol:
         return ImpliedVolatilityResult(None, "near_zero_vega", 0)
 
     def objective(vol: float) -> float:
         return (
             model_price(
                 option_type=kind,
-                spot=spot,
-                strike=strike,
+                spot=spot_norm,
+                strike=strike_norm,
                 volatility=vol,
                 risk_free_rate=risk_free_rate,
                 dividend_yield=dividend_yield,
@@ -192,21 +201,22 @@ def _solve_implied_volatility(
                 time_to_expiry=time_to_expiry,
                 clamp=False,
             )
-            - market_price
+            - price_norm
         )
 
-    guess = min(max(math.sqrt(2.0 * math.pi / time_to_expiry) * market_price / spot, 0.05), 1.0)
+    guess = min(max(math.sqrt(2.0 * math.pi / time_to_expiry) * price_norm, 0.05), 1.0)
     newton = _newton(
         objective,
         guess=guess,
         option_type=kind,
-        spot=spot,
-        strike=strike,
+        spot=spot_norm,
+        strike=strike_norm,
         risk_free_rate=risk_free_rate,
         dividend_yield=dividend_yield,
         borrow_cost=borrow_cost,
         time_to_expiry=time_to_expiry,
         vol_max=vol_max,
+        price_tol=price_tol,
     )
     solved: tuple[float, int] | None = newton
     iterations_offset = 0
@@ -214,49 +224,49 @@ def _solve_implied_volatility(
         high = _expand_upper_bracket(objective, vol_max=vol_max)
         if high is None:
             return ImpliedVolatilityResult(None, "non_convergence", _MAX_NEWTON)
-        solved = _brent(objective, low=_VOL_MIN, high=high)
+        solved = _brent(
+            objective,
+            low=_VOL_MIN,
+            high=high,
+            price_tol=price_tol,
+            option_type=kind,
+            spot=spot_norm,
+            strike=strike_norm,
+            risk_free_rate=risk_free_rate,
+            dividend_yield=dividend_yield,
+            borrow_cost=borrow_cost,
+            time_to_expiry=time_to_expiry,
+        )
         iterations_offset = _MAX_NEWTON
         if solved is None:
             return ImpliedVolatilityResult(None, "non_convergence", _MAX_NEWTON + _MAX_BRENT)
     vol, iterations = solved
-    if not _sigma_resolved(
+    resolved = _sigma_resolved(
         vol,
         option_type=kind,
-        spot=spot,
-        strike=strike,
-        market_price=market_price,
+        spot=spot_norm,
+        strike=strike_norm,
+        market_price=price_norm,
         risk_free_rate=risk_free_rate,
         dividend_yield=dividend_yield,
         borrow_cost=borrow_cost,
         time_to_expiry=time_to_expiry,
-    ):
-        vega = _vega(
-            option_type=kind,
-            spot=spot,
-            strike=strike,
-            volatility=vol,
-            risk_free_rate=risk_free_rate,
-            dividend_yield=dividend_yield,
-            borrow_cost=borrow_cost,
-            time_to_expiry=time_to_expiry,
-        )
-        if abs(vega) < _vega_floor(vol):
-            return ImpliedVolatilityResult(None, "near_zero_vega", iterations_offset + iterations)
-        return ImpliedVolatilityResult(None, "non_convergence", iterations_offset + iterations)
-    vega = abs(
-        _vega(
-            option_type=kind,
-            spot=spot,
-            strike=strike,
-            volatility=vol,
-            risk_free_rate=risk_free_rate,
-            dividend_yield=dividend_yield,
-            borrow_cost=borrow_cost,
-            time_to_expiry=time_to_expiry,
-        )
+        price_tol=price_tol,
     )
-    if vega < _vega_floor(vol):
+    if _vega_unresolved(
+        vol,
+        option_type=kind,
+        spot=spot_norm,
+        strike=strike_norm,
+        risk_free_rate=risk_free_rate,
+        dividend_yield=dividend_yield,
+        borrow_cost=borrow_cost,
+        time_to_expiry=time_to_expiry,
+        price_tol=price_tol,
+    ):
         return ImpliedVolatilityResult(None, "near_zero_vega", iterations_offset + iterations)
+    if not resolved:
+        return ImpliedVolatilityResult(None, "non_convergence", iterations_offset + iterations)
     return ImpliedVolatilityResult(vol, "ok", iterations_offset + iterations)
 
 
@@ -400,8 +410,64 @@ def _sigma_tol(volatility: float) -> float:
     return _SIGMA_REL_TOL * max(volatility, _SIGMA_FLOOR)
 
 
-def _vega_floor(volatility: float) -> float:
-    return _PRICE_TOL / _sigma_tol(volatility)
+def _price_tol(price_norm: float) -> float:
+    return max(_PRICE_TOL, 64.0 * sys.float_info.epsilon * max(1.0, abs(price_norm)))
+
+
+def _vega_floor(volatility: float, *, price_tol: float) -> float:
+    return price_tol / _sigma_tol(volatility)
+
+
+def _vega_unresolved(
+    volatility: float,
+    *,
+    option_type: str,
+    spot: float,
+    strike: float,
+    risk_free_rate: float,
+    dividend_yield: float,
+    borrow_cost: float,
+    time_to_expiry: float,
+    price_tol: float,
+) -> bool:
+    vega = abs(
+        _vega(
+            option_type=option_type,
+            spot=spot,
+            strike=strike,
+            volatility=volatility,
+            risk_free_rate=risk_free_rate,
+            dividend_yield=dividend_yield,
+            borrow_cost=borrow_cost,
+            time_to_expiry=time_to_expiry,
+        )
+    )
+    if vega >= _vega_floor(volatility, price_tol=price_tol):
+        return False
+    bump = max(_sigma_tol(volatility), 1e-8)
+    base = model_price(
+        option_type=option_type,
+        spot=spot,
+        strike=strike,
+        volatility=volatility,
+        risk_free_rate=risk_free_rate,
+        dividend_yield=dividend_yield,
+        borrow_cost=borrow_cost,
+        time_to_expiry=time_to_expiry,
+        clamp=False,
+    )
+    moved = model_price(
+        option_type=option_type,
+        spot=spot,
+        strike=strike,
+        volatility=volatility + bump,
+        risk_free_rate=risk_free_rate,
+        dividend_yield=dividend_yield,
+        borrow_cost=borrow_cost,
+        time_to_expiry=time_to_expiry,
+        clamp=False,
+    )
+    return abs(moved - base) <= price_tol
 
 
 def _vega(
@@ -438,6 +504,7 @@ def _sigma_resolved(
     dividend_yield: float,
     borrow_cost: float,
     time_to_expiry: float,
+    price_tol: float,
 ) -> bool:
     price = model_price(
         option_type=option_type,
@@ -463,10 +530,11 @@ def _sigma_resolved(
             time_to_expiry=time_to_expiry,
         )
     )
+    if residual <= price_tol:
+        return True
     if vega <= 0.0:
         return False
-    target = min(_PRICE_TOL, _sigma_tol(volatility) * vega)
-    return residual <= target and residual / vega <= _sigma_tol(volatility)
+    return residual / vega <= _sigma_tol(volatility)
 
 
 def _no_arbitrage_bounds(
@@ -521,6 +589,7 @@ def _newton(
     borrow_cost: float,
     time_to_expiry: float,
     vol_max: float,
+    price_tol: float,
 ) -> tuple[float, int] | None:
     vol = min(max(guess, _VOL_MIN), vol_max)
     for iteration in range(1, _MAX_NEWTON + 1):
@@ -535,21 +604,31 @@ def _newton(
             borrow_cost=borrow_cost,
             time_to_expiry=time_to_expiry,
         )
-        target = min(_PRICE_TOL, _sigma_tol(vol) * max(abs(vega), 1e-300))
-        if abs(diff) <= target and abs(vega) > 0.0 and abs(diff) / abs(vega) <= _sigma_tol(vol):
+        if abs(diff) <= price_tol or (abs(vega) > 0.0 and abs(diff) / abs(vega) <= _sigma_tol(vol)):
             return vol, iteration
         if abs(vega) == 0.0:
             return None
         candidate = vol - diff / vega
         if candidate <= _VOL_MIN or candidate >= vol_max or not math.isfinite(candidate):
             candidate = 0.5 * (vol + (_VOL_MIN if candidate <= _VOL_MIN else vol_max))
-        if abs(candidate - vol) <= _sigma_tol(vol) and abs(diff) <= target:
-            return candidate, iteration
         vol = candidate
     return None
 
 
-def _brent(objective: Any, *, low: float, high: float) -> tuple[float, int] | None:
+def _brent(
+    objective: Any,
+    *,
+    low: float,
+    high: float,
+    price_tol: float,
+    option_type: str,
+    spot: float,
+    strike: float,
+    risk_free_rate: float,
+    dividend_yield: float,
+    borrow_cost: float,
+    time_to_expiry: float,
+) -> tuple[float, int] | None:
     fa = float(objective(low))
     fb = float(objective(high))
     if fa == 0.0:
@@ -569,9 +648,24 @@ def _brent(objective: Any, *, low: float, high: float) -> tuple[float, int] | No
             a, b, c = b, c, b
             fa, fb, fc = fb, fc, fb
         mid = 0.5 * (c - b)
-        if abs(mid) <= _sigma_tol(b) or fb == 0.0:
+        vega = abs(
+            _vega(
+                option_type=option_type,
+                spot=spot,
+                strike=strike,
+                volatility=max(b, _VOL_MIN),
+                risk_free_rate=risk_free_rate,
+                dividend_yield=dividend_yield,
+                borrow_cost=borrow_cost,
+                time_to_expiry=time_to_expiry,
+            )
+        )
+        price_limit = max(price_tol, _sigma_tol(b) * vega)
+        if fb == 0.0 or abs(fb) <= price_tol:
             return b, iteration
-        tol = _sigma_tol(b)
+        if abs(mid) <= 0.5 * _sigma_tol(b) and abs(fb) <= price_limit:
+            return b, iteration
+        tol = 0.5 * _sigma_tol(b)
         if abs(e) >= tol and abs(fa) > abs(fb):
             s = fb / fa
             if a == c:
@@ -602,7 +696,22 @@ def _brent(objective: Any, *, low: float, high: float) -> tuple[float, int] | No
         else:
             b += tol if mid > 0.0 else -tol
         fb = float(objective(b))
-    if abs(0.5 * (c - b)) <= _sigma_tol(b):
+    vega = abs(
+        _vega(
+            option_type=option_type,
+            spot=spot,
+            strike=strike,
+            volatility=max(b, _VOL_MIN),
+            risk_free_rate=risk_free_rate,
+            dividend_yield=dividend_yield,
+            borrow_cost=borrow_cost,
+            time_to_expiry=time_to_expiry,
+        )
+    )
+    if abs(fb) <= price_tol or (
+        abs(0.5 * (c - b)) <= 0.5 * _sigma_tol(b)
+        and abs(fb) <= max(price_tol, _sigma_tol(b) * vega)
+    ):
         return b, _MAX_BRENT
     return None
 

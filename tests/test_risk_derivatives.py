@@ -619,6 +619,193 @@ def test_duplicate_market_identifiers_raise() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("spot", "tenor"),
+    [
+        (100.0, 1.0),
+        (1000.0, 1.0),
+        (5000.0, 1.0),
+        (5000.0, 0.25),
+        (38000.0, 1.0),
+        (100000.0, 1.0),
+    ],
+)
+def test_two_decimal_atm_quotes_converge(spot: float, tenor: float) -> None:
+    derivatives = _deriv()
+    base = derivatives.european_price(
+        option_type="call",
+        exercise_style="european",
+        spot=spot,
+        strike=spot,
+        volatility=0.20,
+        risk_free_rate=0.05,
+        dividend_yield=0.01,
+        borrow_cost=0.0,
+        contract_multiplier=1.0,
+        time_to_expiry=tenor,
+    )
+    start = round(base, 2) - 0.50
+    for step in range(100):
+        quote = round(start + 0.01 * step, 2)
+        result = derivatives.implied_volatility(
+            option_type="call",
+            exercise_style="european",
+            spot=spot,
+            strike=spot,
+            market_price=quote,
+            risk_free_rate=0.05,
+            dividend_yield=0.01,
+            borrow_cost=0.0,
+            contract_multiplier=1.0,
+            time_to_expiry=tenor,
+            on_failure="record",
+        )
+        assert result.status == "ok", (spot, tenor, quote, result.status)
+        assert result.implied_volatility is not None
+        repriced = derivatives.european_price(
+            option_type="call",
+            exercise_style="european",
+            spot=spot,
+            strike=spot,
+            volatility=result.implied_volatility,
+            risk_free_rate=0.05,
+            dividend_yield=0.01,
+            borrow_cost=0.0,
+            contract_multiplier=1.0,
+            time_to_expiry=tenor,
+        )
+        assert repriced == pytest.approx(quote, abs=0.005 + 1e-8 * spot)
+
+
+def test_atm_price_plus_minus_one_ulp_converges() -> None:
+    derivatives = _deriv()
+    spot = 100000.0
+    price = derivatives.european_price(
+        option_type="call",
+        exercise_style="european",
+        spot=spot,
+        strike=spot,
+        volatility=0.20,
+        risk_free_rate=0.05,
+        dividend_yield=0.01,
+        borrow_cost=0.0,
+        contract_multiplier=1.0,
+        time_to_expiry=1.0,
+    )
+    for quote in (price, math.nextafter(price, math.inf), math.nextafter(price, -math.inf)):
+        result = derivatives.implied_volatility(
+            option_type="call",
+            exercise_style="european",
+            spot=spot,
+            strike=spot,
+            market_price=quote,
+            risk_free_rate=0.05,
+            dividend_yield=0.01,
+            borrow_cost=0.0,
+            contract_multiplier=1.0,
+            time_to_expiry=1.0,
+        )
+        assert result.status == "ok"
+        assert result.implied_volatility == pytest.approx(0.20, abs=1e-8)
+        repriced = derivatives.european_price(
+            option_type="call",
+            exercise_style="european",
+            spot=spot,
+            strike=spot,
+            volatility=result.implied_volatility,
+            risk_free_rate=0.05,
+            dividend_yield=0.01,
+            borrow_cost=0.0,
+            contract_multiplier=1.0,
+            time_to_expiry=1.0,
+        )
+        assert repriced == pytest.approx(quote, abs=1e-8 * spot)
+
+
+@pytest.mark.parametrize("moneyness", [0.95, 0.98, 1.00, 1.02, 1.05, 1.08, 1.10, 1.15])
+def test_small_spot_fx_chain_converges(moneyness: float) -> None:
+    derivatives = _deriv()
+    spot = 0.0067
+    strike = spot * moneyness
+    price = derivatives.european_price(
+        option_type="call",
+        exercise_style="european",
+        spot=spot,
+        strike=strike,
+        volatility=0.10,
+        risk_free_rate=0.04,
+        dividend_yield=0.005,
+        borrow_cost=0.0,
+        contract_multiplier=1.0,
+        time_to_expiry=0.25,
+    )
+    result = derivatives.implied_volatility(
+        option_type="call",
+        exercise_style="european",
+        spot=spot,
+        strike=strike,
+        market_price=price,
+        risk_free_rate=0.04,
+        dividend_yield=0.005,
+        borrow_cost=0.0,
+        contract_multiplier=1.0,
+        time_to_expiry=0.25,
+    )
+    assert result.status == "ok"
+    assert result.implied_volatility == pytest.approx(0.10, abs=1e-10)
+
+
+@pytest.mark.parametrize("scale", [1e-4, 1.0, 1e4])
+def test_implied_volatility_is_scale_invariant(scale: float) -> None:
+    derivatives = _deriv()
+    base_price = derivatives.european_price(**SCALAR)
+    base = derivatives.implied_volatility(
+        option_type="call",
+        exercise_style="european",
+        spot=100.0,
+        strike=100.0,
+        market_price=base_price,
+        risk_free_rate=0.05,
+        dividend_yield=0.01,
+        borrow_cost=0.0,
+        contract_multiplier=1.0,
+        time_to_expiry=1.0,
+    )
+    scaled_price = derivatives.european_price(
+        **{**SCALAR, "spot": 100.0 * scale, "strike": 100.0 * scale}
+    )
+    scaled = derivatives.implied_volatility(
+        option_type="call",
+        exercise_style="european",
+        spot=100.0 * scale,
+        strike=100.0 * scale,
+        market_price=scaled_price,
+        risk_free_rate=0.05,
+        dividend_yield=0.01,
+        borrow_cost=0.0,
+        contract_multiplier=1.0,
+        time_to_expiry=1.0,
+    )
+    assert base.implied_volatility == pytest.approx(scaled.implied_volatility, abs=1e-12)
+
+
+def test_extreme_expiry_raises_derivatives_error() -> None:
+    derivatives = _deriv()
+    with pytest.raises(derivatives.DerivativesError):
+        derivatives.implied_volatility(
+            option_type="call",
+            exercise_style="european",
+            spot=100.0,
+            strike=100.0,
+            market_price=10.0,
+            risk_free_rate=0.0,
+            dividend_yield=0.0,
+            borrow_cost=0.0,
+            contract_multiplier=1.0,
+            time_to_expiry=1e20,
+        )
+
+
 def test_solve_rejects_nan_market_price() -> None:
     from quantplex.risk.derivatives.iv import _solve_implied_volatility
 

@@ -55,7 +55,7 @@ Theta is the calendar-time derivative: the change in value as time passes.
 (derivatives-iv)=
 ## Implied volatility
 
-The solver is safeguarded Newton with a Brent fallback. The upper volatility bracket expands geometrically until the root is bracketed or `sigma * sqrt(T)` reaches `40`. Convergence requires a price residual of at most `1e-14` and a volatility residual of at most `1e-10 * max(sigma, 1e-4)`. If vega is below `price_tol / sigma_tol`, the solver returns `near_zero_vega` rather than a volatility that cannot be resolved to that tolerance. Those limits are recorded in `RunRecord.parameters`. Failure modes are explicit:
+The solver is safeguarded Newton with a Brent fallback. The upper volatility bracket expands geometrically until the root is bracketed or `sigma * sqrt(T)` reaches `40`. The solver normalises spot, strike, and price by spot. Convergence accepts a root when the normalised price residual is within a ULP-safe tolerance, or when that residual divided by vega is within `1e-10 * max(sigma, 1e-4)`. If normalised vega is below `price_tol / sigma_tol`, the solver returns `near_zero_vega` rather than a volatility that cannot be resolved to that tolerance. Those limits are recorded in `RunRecord.parameters`. Failure modes are explicit:
 
 * `price_outside_bounds` — the price is outside the European no-arbitrage bounds;
 * `near_zero_vega` — vega is too small to invert the price;
