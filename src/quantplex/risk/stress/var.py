@@ -8,6 +8,10 @@ stated horizon:
 * a 99% VaR of ``0.025`` means a 2.5% loss
 * if the quantile is a gain the value is negative and is returned as-is
 
+``on_missing="propagate"`` keeps NaN observations in place. It does not
+drop rows or extend a rolling window. A window that contains NaN produces
+NaN outputs.
+
 The volatility forecast and the standardised residual pool for date ``t``
 use observations strictly before ``t``. Multi-day VaR iterates the EWMA or
 GARCH variance recursion over the horizon. It does not scale a one-day
@@ -40,7 +44,7 @@ def value_at_risk(
     window: object = None,
     decay: object = None,
     mean: object = "zero",
-    dist: object = "normal",
+    dist: object = None,
     maxiter: object = None,
     parameters: Mapping[str, Any] | None = None,
     input_hashes: Mapping[str, str] | None = None,
@@ -82,9 +86,10 @@ def value_at_risk(
     mean :
         ``zero`` or ``constant``.
     dist :
-        ``normal`` or ``t``. Used by the GARCH fit.
+        ``normal`` or ``t``. Used only by the GARCH fit. EWMA rejects it.
     maxiter :
-        Optional iteration cap for the GARCH optimiser.
+        Optional iteration cap for the GARCH optimiser, an integer ``>= 1``.
+        EWMA rejects it.
     parameters :
         Optional extra run-record parameters. Library-owned keys win.
     input_hashes :

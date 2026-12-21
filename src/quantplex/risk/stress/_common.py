@@ -37,9 +37,11 @@ from quantplex.risk.stress.errors import (
 LOSS_SIGN_CONVENTION = (
     "VaR and ES are positive numbers measuring losses in the right tail of "
     "L = -return (decimal, over the stated horizon). VaR_alpha is the "
-    "alpha-quantile of L. ES_alpha = E[L | L >= VaR_alpha]. A 99% VaR of "
-    "0.025 means a 2.5% loss. If the quantile is a gain the value is negative "
-    "and is returned as-is. Inputs are returns, never losses."
+    "alpha-quantile of L. ES_alpha is the Acerbi-Tasche coherent tail "
+    "expectation of L at tail mass 1 - alpha, which equals E[L | L >= VaR_alpha] "
+    "when the VaR quantile has no ties. A 99% VaR of 0.025 means a 2.5% loss. "
+    "If the quantile is a gain the value is negative and is returned as-is. "
+    "Inputs are returns, never losses."
 )
 PERCENT_PER_DECIMAL = 100.0
 VARIANCE_PERCENT_PER_DECIMAL = 10000.0
@@ -68,7 +70,7 @@ _LIBRARY_PARAMETER_KEYS = frozenset(
         "measure",
     }
 )
-_LIBRARY_HASH_KEYS = frozenset({"returns", "conventions"})
+_LIBRARY_HASH_KEYS = frozenset({"returns", "estimation_sample", "conventions"})
 
 
 def require_finite_number(value: object, *, label: str) -> float:
@@ -198,6 +200,8 @@ def parse_mean(value: object) -> Literal["zero", "constant"]:
 
 def parse_dist(value: object) -> Literal["normal", "t"]:
     """Return ``normal`` or ``t``."""
+    if value is None:
+        return "normal"
     if not isinstance(value, str) or value not in _DISTS:
         raise ModelError("dist must be 'normal' or 't'")
     if value == "normal":
@@ -206,13 +210,46 @@ def parse_dist(value: object) -> Literal["normal", "t"]:
 
 
 def parse_maxiter(value: object) -> int | None:
-    """Return an optional positive iteration cap for the GARCH fit."""
+    """Return an optional iteration cap for the GARCH fit.
+
+    ``maxiter`` must be an integer ``>= 1`` when it is supplied.
+    """
     if value is None:
         return None
     maxiter = require_int(value, label="maxiter")
-    if maxiter < 0:
-        raise ModelError("maxiter must be an integer >= 0 or None")
+    if maxiter < 1:
+        raise ModelError("maxiter must be an integer >= 1 or None")
     return maxiter
+
+
+def parse_garch_options(
+    *,
+    model: Literal["ewma", "garch"],
+    dist: object,
+    maxiter: object,
+) -> tuple[Literal["normal", "t"] | None, int | None]:
+    """Return GARCH ``dist`` and ``maxiter``, rejecting them for EWMA."""
+    if model == "ewma":
+        if dist is not None:
+            raise ModelError("dist is only used when model is 'garch'")
+        if maxiter is not None:
+            raise ModelError("maxiter is only used when model is 'garch'")
+        return None, None
+    return parse_dist(dist), parse_maxiter(maxiter)
+
+
+def garch_parameter_count(
+    *,
+    mean: Literal["zero", "constant"],
+    dist: Literal["normal", "t"],
+) -> int:
+    """Return the GARCH(1,1) parameter count for ``mean`` and ``dist``."""
+    count = 3
+    if mean == "constant":
+        count += 1
+    if dist == "t":
+        count += 1
+    return count
 
 
 def require_utc_index(index: pd.Index, *, label: str) -> pd.DatetimeIndex:
@@ -254,15 +291,11 @@ def _is_missing(value: object) -> bool:
     return bool(result) if isinstance(result, (bool, int)) else False
 
 
-def canonical_returns(
-    returns: object,
-    *,
-    on_missing: Literal["raise", "propagate"],
-) -> pd.Series:
-    """Return a validated decimal-return series with a UTC index.
+def parse_returns_structure(returns: object) -> tuple[list[object], pd.DatetimeIndex]:
+    """Validate return-series structure and the UTC index.
 
-    Inputs are returns, never losses. ``float32``, booleans, infinities, and
-    non-numeric values are rejected. Missing values follow ``on_missing``.
+    Missing and non-finite values are not checked here. Callers slice
+    ``< as_of`` first, then validate values on that estimation history.
     """
     raw_values: list[object]
     raw_index: pd.Index
@@ -293,8 +326,17 @@ def canonical_returns(
         raise StressError("returns dtype must be float64, got float32")
     if raw_dtype in {"bool", "boolean"}:
         raise StressError("returns must not be boolean")
-
     utc_index = require_utc_index(raw_index, label="returns")
+    return raw_values, utc_index
+
+
+def validate_return_values(
+    raw_values: list[object],
+    index: pd.DatetimeIndex,
+    *,
+    on_missing: Literal["raise", "propagate"],
+) -> pd.Series:
+    """Validate decimal-return values on one already-sliced history."""
     values: list[float] = []
     for position, value in enumerate(raw_values):
         label = f"returns[{position}]"
@@ -306,10 +348,25 @@ def canonical_returns(
             values.append(float("nan"))
             continue
         values.append(require_finite_number(value, label=label))
-    cleaned = pd.Series(values, index=utc_index, name="return", dtype="float64")
+    cleaned = pd.Series(values, index=index, name="return", dtype="float64")
     if on_missing == "raise" and bool(cleaned.isna().any()):
         raise MissingDataError("return")
     return cleaned
+
+
+def canonical_returns(
+    returns: object,
+    *,
+    on_missing: Literal["raise", "propagate"],
+) -> pd.Series:
+    """Return a validated decimal-return series with a UTC index.
+
+    Inputs are returns, never losses. ``float32``, booleans, infinities, and
+    non-numeric values are rejected. Missing values follow ``on_missing``.
+    Prefer slicing ``< as_of`` before calling this on a full input series.
+    """
+    raw_values, utc_index = parse_returns_structure(returns)
+    return validate_return_values(raw_values, utc_index, on_missing=on_missing)
 
 
 def as_of_cutoff(as_of: object) -> pd.Timestamp:
@@ -340,7 +397,6 @@ def estimation_sample(
     history = returns.loc[returns.index < cutoff]
     if on_missing == "raise" and bool(history.isna().any()):
         raise MissingDataError("return")
-    history = history.dropna()
     if window_policy == "rolling":
         if window is None:
             raise WindowError("window is required when window_policy is 'rolling'")
@@ -395,7 +451,7 @@ def merge_input_hashes(
             if not isinstance(key, str) or not isinstance(value, str):
                 raise StressError("input_hashes keys and values must be strings")
             if key in _LIBRARY_HASH_KEYS:
-                continue
+                raise StressError(f"input_hashes key {key!r} is reserved")
             merged[key] = value
     merged.update(dict(library_hashes))
     return merged
@@ -505,20 +561,46 @@ def residual_draws(
 
 
 def quantile_and_es(losses: np.ndarray, *, confidence: float) -> tuple[float, float]:
-    """Return VaR and ES of the loss sample under the declared convention.
+    """Return VaR and Acerbi-Tasche ES of the loss sample.
 
-    ``VaR`` is the ``confidence`` quantile of ``L``. ``ES`` is the mean of
-    losses greater than or equal to that quantile. Negative values are kept.
+    ``VaR`` is the ``confidence`` quantile of ``L``. ``ES`` is the coherent
+    Acerbi-Tasche (2002) discrete tail expectation at tail mass
+    ``alpha = 1 - confidence``. When the VaR quantile has no ties this
+    matches ``E[L | L >= VaR]``. Negative values are kept.
     """
     if losses.size == 0:
         raise StressError("simulated loss sample is empty")
     var = _linear_quantile(losses, confidence)
-    tail = [float(value) for value in losses.tolist() if float(value) >= var]
-    if not tail:
-        es = max(float(value) for value in losses.tolist())
-    else:
-        es = sum(tail) / len(tail)
+    es = acerbi_tasche_es(losses, confidence=confidence)
     return var, es
+
+
+def acerbi_tasche_es(losses: np.ndarray, *, confidence: float) -> float:
+    """Return the Acerbi-Tasche discrete expected shortfall of ``losses``.
+
+    Losses are sorted ascending. With tail mass ``alpha = 1 - confidence``
+    and ``k = floor(n * alpha)``, the estimator sums the ``k`` worst losses
+    and applies the fractional weight ``n * alpha - k`` to the boundary
+    order statistic so the tail mass equals ``alpha`` exactly.
+    """
+    values = np.asarray(losses, dtype="float64")
+    count = int(values.size)
+    if count == 0:
+        raise StressError("simulated loss sample is empty")
+    ordered = sorted(float(value) for value in values.tolist())
+    alpha = 1.0 - confidence
+    tail_mass = count * alpha
+    if tail_mass <= 0.0:
+        return ordered[-1]
+    whole = int(math.floor(tail_mass))
+    fraction = tail_mass - whole
+    if whole == 0:
+        return ordered[-1]
+    total = sum(ordered[-whole:])
+    if fraction > 0.0:
+        total += fraction * ordered[-(whole + 1)]
+        return total / tail_mass
+    return total / whole
 
 
 def _linear_quantile(values: np.ndarray, confidence: float) -> float:

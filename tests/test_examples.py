@@ -105,13 +105,13 @@ def test_naive_sqrt_t_var_example() -> None:
         pytest.skip("quantplex[risk] is not installed")
     results = _load_stress_pitfall().pitfall_results()
     assert round(results["one_day_var"], 6) == 0.192566
-    assert round(results["one_day_es"], 6) == 0.236042
+    assert round(results["one_day_es"], 6) == 0.241477
     assert round(results["naive_sqrt_t_var"], 6) == 0.608946
-    assert round(results["naive_sqrt_t_es"], 6) == 0.746431
+    assert round(results["naive_sqrt_t_es"], 6) == 0.763617
     assert round(results["fhs_ten_day_var"], 6) == 0.481522
     assert round(results["fhs_ten_day_es"], 6) == 0.580455
     assert round(results["var_gap"], 6) == -0.127424
-    assert round(results["es_gap"], 6) == -0.165976
+    assert round(results["es_gap"], 6) == -0.183162
     assert results["naive_sqrt_t_var"] > results["fhs_ten_day_var"]
     assert results["fhs_ten_day_es"] >= results["fhs_ten_day_var"]
 
@@ -124,7 +124,7 @@ def test_stress_page_quotes_the_example() -> None:
         "ten-day VaR of 0.608946",
         "reports 0.481522",
         "overstates the ten-day VaR by 0.127424",
-        "0.746431 against 0.580455",
+        "0.763617 against 0.580455",
     ):
         assert snippet in text, snippet
 

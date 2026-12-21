@@ -23,26 +23,27 @@ from quantplex.risk.schema.provenance import RunRecord, verify_run_record
 from quantplex.risk.schema.tables import Unit, check_on_missing
 from quantplex.risk.stress._common import (
     LOSS_SIGN_CONVENTION,
+    as_of_cutoff,
     as_of_value,
     attach_output,
-    canonical_returns,
     decimal_from_percent,
     decimal_variance_from_percent,
     estimation_sample,
     freeze_copy,
+    garch_parameter_count,
     hash_mapping,
     hash_returns,
     merge_input_hashes,
     merge_parameters,
     parse_confidence,
     parse_decay,
-    parse_dist,
+    parse_garch_options,
     parse_horizon,
-    parse_maxiter,
     parse_mean,
     parse_min_obs,
     parse_model,
     parse_n_simulations,
+    parse_returns_structure,
     parse_seed,
     parse_window,
     parse_window_policy,
@@ -51,8 +52,9 @@ from quantplex.risk.stress._common import (
     residual_draws,
     snapshot_label,
     stamp_units,
+    validate_return_values,
 )
-from quantplex.risk.stress.errors import ModelError, StressError
+from quantplex.risk.stress.errors import ModelError, StressError, WindowError
 
 _CONVENTIONS = "quantplex.risk.stress.fhs.v1"
 _BOUNDARY = 1e-8
@@ -68,6 +70,7 @@ class VolatilityFit:
     forecast_variance: float
     forecast_volatility: float
     residuals: np.ndarray
+    residual_index: pd.DatetimeIndex
     filtered_volatility: np.ndarray
     converged: bool
     decay: float | None
@@ -77,6 +80,7 @@ class VolatilityFit:
     persistence: float | None
     warnings: tuple[str, ...]
     n_obs: int
+    dropped_residuals: int
 
 
 @dataclass(frozen=True, eq=False)
@@ -87,6 +91,7 @@ class VolatilityForecast:
     _forecast_variance: float
     _mean: float
     _residuals: pd.Series
+    _residuals_hash: str
     _diagnostics: pd.DataFrame
     _run: RunRecord
     _model: Literal["ewma", "garch"]
@@ -194,8 +199,24 @@ class VolatilityForecast:
         return self._persistence
 
     def verify(self) -> RunRecord:
-        """Check that the stored diagnostics still match the run record."""
-        return verify_run_record(self._diagnostics, self._run)
+        """Check diagnostics, forecast scalars, mean, and residuals."""
+        record = verify_run_record(self._diagnostics, self._run)
+        table_vol = _as_float(
+            self._diagnostics.loc["fit", "forecast_volatility"], label="forecast_volatility"
+        )
+        table_mean = _as_float(self._diagnostics.loc["fit", "mean"], label="mean")
+        if not _same_number(table_vol, self._forecast_volatility):
+            raise StressError("stored forecast volatility does not match the diagnostics table")
+        squared = self._forecast_volatility**2
+        variance_ok = _same_number(self._forecast_variance, squared)
+        both_missing = math_isnan(self._forecast_variance) and math_isnan(self._forecast_volatility)
+        if not variance_ok and not both_missing:
+            raise StressError("stored forecast variance does not match the forecast volatility")
+        if not _same_number(table_mean, self._mean):
+            raise StressError("stored mean does not match the diagnostics table")
+        if hash_returns(self._residuals.rename("return")) != self._residuals_hash:
+            raise StressError("stored residuals do not match the residual hash")
+        return record
 
 
 @dataclass(frozen=True, eq=False)
@@ -323,7 +344,7 @@ class StressReport:
         verify_run_record(self._diagnostics)
         table_var = _as_float(self._summary.loc["var", "value"], label="var")
         table_es = _as_float(self._summary.loc["es", "value"], label="es")
-        if table_var != self._var or table_es != self._es:
+        if not _same_number(table_var, self._var) or not _same_number(table_es, self._es):
             raise StressError("stored VaR or ES does not match the summary table")
         return record
 
@@ -345,6 +366,8 @@ def fit_ewma(
     observations in the estimation window. The fit is deterministic.
     """
     values = sample.to_numpy(dtype="float64")
+    if bool(np.isnan(values).any()):
+        return _nan_fit(sample, model="ewma", decay=decay)
     mu = 0.0 if mean == "zero" else _mean(values)
     seed_n = min(min_obs, int(values.size))
     seed_var = _sample_variance(values[:seed_n])
@@ -372,6 +395,7 @@ def fit_ewma(
         forecast_variance=forecast_variance,
         forecast_volatility=math_sqrt(forecast_variance),
         residuals=residuals,
+        residual_index=pd.DatetimeIndex(sample.index),
         filtered_volatility=np.sqrt(variance[:-1]),
         converged=True,
         decay=decay,
@@ -381,6 +405,7 @@ def fit_ewma(
         persistence=decay,
         warnings=tuple(warnings_out),
         n_obs=int(values.size),
+        dropped_residuals=0,
     )
 
 
@@ -397,6 +422,16 @@ def fit_garch(
     estimator. The fit is deterministic and does not consume ``seed``.
     """
     from arch import arch_model
+
+    values = sample.to_numpy(dtype="float64")
+    if bool(np.isnan(values).any()):
+        return _nan_fit(sample, model="garch", decay=None)
+    n_params = garch_parameter_count(mean=mean, dist=dist)
+    if int(sample.shape[0]) < n_params:
+        raise ModelError(
+            f"GARCH estimation sample has {sample.shape[0]} observations; "
+            f"{n_params} parameters require at least {n_params} observations"
+        )
 
     percent = pd.Series(
         percent_from_decimal(sample.to_numpy(dtype="float64")),
@@ -420,9 +455,12 @@ def fit_garch(
     fit_kwargs: dict[str, Any] = {"disp": "off", "show_warning": False}
     if maxiter is not None:
         fit_kwargs["options"] = {"maxiter": maxiter}
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        result = model.fit(**fit_kwargs)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            result = model.fit(**fit_kwargs)
+    except ValueError as exc:
+        raise ModelError(f"GARCH fit failed: {exc}") from exc
     params = result.params
     omega_pct = float(params["omega"])
     alpha = float(params["alpha[1]"])
@@ -437,6 +475,8 @@ def fit_garch(
     std_resid = np.asarray(result.std_resid, dtype="float64")
     finite = np.isfinite(std_resid)
     residuals = std_resid[finite]
+    residual_index = pd.DatetimeIndex(sample.index[finite])
+    dropped = int((~finite).sum())
     cond_vol = np.asarray(result.conditional_volatility, dtype="float64") / 100.0
     converged = int(result.convergence_flag) == 0
     persistence = alpha + beta
@@ -452,12 +492,15 @@ def fit_garch(
         raise StressError("GARCH forecast variance is not positive")
     if residuals.size == 0:
         raise StressError("GARCH standardised residual pool is empty")
+    if dropped:
+        notes.append(f"dropped {dropped} non-finite GARCH standardised residuals")
     return VolatilityFit(
         model="garch",
         mean=mu,
         forecast_variance=forecast_variance,
         forecast_volatility=math_sqrt(forecast_variance),
         residuals=residuals,
+        residual_index=residual_index,
         filtered_volatility=cond_vol,
         converged=converged,
         decay=None,
@@ -467,6 +510,7 @@ def fit_garch(
         persistence=persistence,
         warnings=tuple(notes),
         n_obs=int(sample.shape[0]),
+        dropped_residuals=dropped,
     )
 
 
@@ -495,7 +539,7 @@ def simulate_horizon_returns(
     for step in range(horizon):
         sigma = np.sqrt(variance)
         simulated = fit.mean + sigma * draws[:, step]
-        wealth *= 1.0 + simulated
+        wealth = np.maximum(0.0, wealth * (1.0 + simulated))
         shock = simulated - fit.mean
         if fit.model == "ewma":
             decay = fit.decay
@@ -534,23 +578,46 @@ def prepare_fit(
     parsed_window = parse_window(window, policy=parsed_policy, min_obs=parsed_min)
     parsed_decay = parse_decay(decay, model=parsed_model)
     parsed_mean = parse_mean(mean)
-    parsed_dist = parse_dist(dist)
-    parsed_maxiter = parse_maxiter(maxiter)
+    parsed_dist, parsed_maxiter = parse_garch_options(
+        model=parsed_model, dist=dist, maxiter=maxiter
+    )
     as_of_value(as_of)
-    series = canonical_returns(returns, on_missing=policy)
+    raw_values, utc_index = parse_returns_structure(returns)
+    cutoff = as_of_cutoff(as_of)
+    history_mask = utc_index < cutoff
+    history_values = [raw_values[position] for position, keep in enumerate(history_mask) if keep]
+    history_index = utc_index[history_mask]
+    history = validate_return_values(history_values, history_index, on_missing=policy)
+    series = history
     sample = estimation_sample(
-        series,
+        history,
         as_of=as_of,
         window_policy=parsed_policy,
         window=parsed_window,
         min_obs=parsed_min,
         on_missing=policy,
     )
+    if parsed_model == "garch":
+        if parsed_dist is None:
+            raise ModelError("dist is required when model is 'garch'")
+        n_params = garch_parameter_count(mean=parsed_mean, dist=parsed_dist)
+        if parsed_min < n_params:
+            raise WindowError(
+                f"min_obs must be at least {n_params} for GARCH with mean={parsed_mean!r} "
+                f"and dist={parsed_dist!r}"
+            )
+        if int(sample.shape[0]) < n_params:
+            raise WindowError(
+                f"GARCH estimation sample has {sample.shape[0]} observations; "
+                f"{n_params} parameters require at least {n_params} observations"
+            )
     if parsed_model == "ewma":
         if parsed_decay is None:
             raise ModelError("decay is required when model is 'ewma'")
         fit = fit_ewma(sample, decay=parsed_decay, mean=parsed_mean, min_obs=parsed_min)
     else:
+        if parsed_dist is None:
+            raise ModelError("dist is required when model is 'garch'")
         fit = fit_garch(sample, mean=parsed_mean, dist=parsed_dist, maxiter=parsed_maxiter)
     meta = {
         "model": parsed_model,
@@ -578,7 +645,7 @@ def volatility_forecast(
     window: object = None,
     decay: object = None,
     mean: object = "zero",
-    dist: object = "normal",
+    dist: object = None,
     maxiter: object = None,
     parameters: Mapping[str, Any] | None = None,
     input_hashes: Mapping[str, str] | None = None,
@@ -626,6 +693,7 @@ def volatility_forecast(
     hashes = merge_input_hashes(
         {
             "returns": hash_returns(series),
+            "estimation_sample": hash_returns(sample),
             "conventions": hash_mapping(
                 {
                     "model": meta["model"],
@@ -648,12 +716,13 @@ def volatility_forecast(
         as_of=as_of,
         on_missing=meta["on_missing"],
     )
-    residuals = pd.Series(fit.residuals, index=sample.index[: fit.residuals.size], name="std_resid")
+    residuals = pd.Series(fit.residuals, index=fit.residual_index, name="std_resid")
     return VolatilityForecast(
         _forecast_volatility=fit.forecast_volatility,
         _forecast_variance=fit.forecast_variance,
         _mean=fit.mean,
         _residuals=residuals,
+        _residuals_hash=hash_returns(residuals.rename("return")),
         _diagnostics=attached,
         _run=record,
         _model=fit.model,
@@ -687,7 +756,7 @@ def measure_stress(
     window: object = None,
     decay: object = None,
     mean: object = "zero",
-    dist: object = "normal",
+    dist: object = None,
     maxiter: object = None,
     parameters: Mapping[str, Any] | None = None,
     input_hashes: Mapping[str, str] | None = None,
@@ -698,7 +767,7 @@ def measure_stress(
     parsed_horizon = parse_horizon(horizon)
     parsed_seed = parse_seed(seed)
     parsed_sims = parse_n_simulations(n_simulations)
-    series, _sample, fit, meta = prepare_fit(
+    series, sample, fit, meta = prepare_fit(
         returns,
         model=model,
         as_of=as_of,
@@ -711,14 +780,18 @@ def measure_stress(
         maxiter=maxiter,
         on_missing=on_missing,
     )
-    simulated = simulate_horizon_returns(
-        fit,
-        seed=parsed_seed,
-        n_simulations=parsed_sims,
-        horizon=parsed_horizon,
-    )
-    losses = -simulated
-    var, es = quantile_and_es(losses, confidence=parsed_confidence)
+    if _fit_has_missing(fit):
+        var = float("nan")
+        es = float("nan")
+    else:
+        simulated = simulate_horizon_returns(
+            fit,
+            seed=parsed_seed,
+            n_simulations=parsed_sims,
+            horizon=parsed_horizon,
+        )
+        losses = -simulated
+        var, es = quantile_and_es(losses, confidence=parsed_confidence)
     value = var if measure == "var" else es
     summary = pd.DataFrame(
         {
@@ -772,6 +845,7 @@ def measure_stress(
     hashes = merge_input_hashes(
         {
             "returns": hash_returns(series),
+            "estimation_sample": hash_returns(sample),
             "conventions": hash_mapping(
                 {
                     "model": meta["model"],
@@ -840,6 +914,7 @@ def _diagnostics_frame(fit: VolatilityFit, meta: Mapping[str, Any]) -> pd.DataFr
             "beta": [fit.beta],
             "persistence": [fit.persistence],
             "warnings": ["; ".join(fit.warnings)],
+            "dropped_residuals": [fit.dropped_residuals],
             "window_policy": [meta["window_policy"]],
             "window": [meta["window"]],
             "min_obs": [meta["min_obs"]],
@@ -855,11 +930,12 @@ def _diagnostics_frame(fit: VolatilityFit, meta: Mapping[str, Any]) -> pd.DataFr
             "forecast_volatility": Unit.DECIMAL_RETURN.value,
             "mean": Unit.DECIMAL_RETURN.value,
             "decay": Unit.LABEL.value,
-            "omega": Unit.LABEL.value,
+            "omega": "decimal_variance",
             "alpha": Unit.LABEL.value,
             "beta": Unit.LABEL.value,
             "persistence": Unit.LABEL.value,
             "warnings": Unit.LABEL.value,
+            "dropped_residuals": Unit.LABEL.value,
             "window_policy": Unit.LABEL.value,
             "window": Unit.LABEL.value,
             "min_obs": Unit.LABEL.value,
@@ -920,6 +996,49 @@ def _as_float(value: object, *, label: str) -> float:
             raise StressError(f"{label} must be numeric")
         return number
     return float(value)
+
+
+def _nan_fit(
+    sample: pd.Series,
+    *,
+    model: Literal["ewma", "garch"],
+    decay: float | None,
+) -> VolatilityFit:
+    """Return a missing fit when the estimation window contains NaN."""
+    missing = np.full(int(sample.shape[0]), np.nan, dtype="float64")
+    return VolatilityFit(
+        model=model,
+        mean=float("nan"),
+        forecast_variance=float("nan"),
+        forecast_volatility=float("nan"),
+        residuals=missing,
+        residual_index=pd.DatetimeIndex(sample.index),
+        filtered_volatility=missing,
+        converged=False,
+        decay=decay,
+        omega=None,
+        alpha=None,
+        beta=None,
+        persistence=decay,
+        warnings=("estimation window contains missing values",),
+        n_obs=int(sample.shape[0]),
+        dropped_residuals=int(sample.shape[0]),
+    )
+
+
+def _fit_has_missing(fit: VolatilityFit) -> bool:
+    return bool(np.isnan(fit.forecast_volatility) or np.isnan(fit.residuals).any())
+
+
+def _same_number(left: float, right: float) -> bool:
+    if math_isnan(left) and math_isnan(right):
+        return True
+    return left == right
+
+
+def math_isnan(value: float) -> bool:
+    """Return whether ``value`` is NaN."""
+    return bool(np.isnan(value))
 
 
 def math_sqrt(value: float) -> float:

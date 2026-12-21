@@ -220,7 +220,7 @@ def test_diagnostics_include_non_converging_garch_fit() -> None:
         timestamp=TIMESTAMP,
         window_policy="expanding",
         min_obs=50,
-        maxiter=0,
+        maxiter=1,
     )
     assert failed.converged is False
     assert any("did not converge" in note for note in failed.warnings)
@@ -269,13 +269,15 @@ def test_rejects_invalid_inputs_and_keeps_library_hashes() -> None:
         returns,
         **kwargs,
         parameters={"conventions": "caller", "seed": 99, "note": "kept"},
-        input_hashes={"returns": "a" * 64, "caller": "b" * 64},
+        input_hashes={"caller": "b" * 64},
     )
     assert report.run.parameters["seed"] == 7
     assert report.run.parameters["conventions"] == "quantplex.risk.stress.fhs.v1"
     assert report.run.parameters["note"] == "kept"
-    assert report.run.input_hashes["returns"] != "a" * 64
     assert report.run.input_hashes["caller"] == "b" * 64
+    assert "estimation_sample" in report.run.input_hashes
+    with pytest.raises(stress.StressError, match="reserved"):
+        stress.value_at_risk(returns, **kwargs, input_hashes={"returns": "a" * 64})
     returned = report.summary
     returned.loc["var", "value"] = 0.0
     assert report.var != 0.0
@@ -290,6 +292,229 @@ def test_multi_day_horizon_is_not_sqrt_time_scaling() -> None:
     naive = one.var * (10.0**0.5)
     assert ten.horizon == 10
     assert ten.var != pytest.approx(naive, rel=1e-6, abs=1e-8)
+
+
+def test_propagate_keeps_nan_spacing_and_rolling_window() -> None:
+    stress = _stress()
+    returns = _returns(n=120, seed=4)
+    returns.iloc[100] = np.nan
+    as_of = _as_of(returns)
+    with pytest.raises(Exception, match="missing"):
+        stress.volatility_forecast(
+            returns,
+            model="ewma",
+            as_of=as_of,
+            timestamp=TIMESTAMP,
+            window_policy="rolling",
+            window=30,
+            min_obs=20,
+            decay=0.94,
+            on_missing="raise",
+        )
+    forecast = stress.volatility_forecast(
+        returns,
+        model="ewma",
+        as_of=as_of,
+        timestamp=TIMESTAMP,
+        window_policy="rolling",
+        window=30,
+        min_obs=20,
+        decay=0.94,
+        on_missing="propagate",
+    )
+    assert forecast.n_obs == 30
+    assert list(forecast.residuals.index) == list(returns.index[-30:])
+    assert np.isnan(forecast.forecast_volatility)
+    report = stress.value_at_risk(
+        returns,
+        **_kwargs(
+            returns,
+            window_policy="rolling",
+            window=30,
+            min_obs=20,
+            on_missing="propagate",
+        ),
+    )
+    assert np.isnan(report.var)
+    assert np.isnan(report.es)
+
+
+def test_values_on_and_after_as_of_are_not_validated() -> None:
+    stress = _stress()
+    returns = _returns(n=80, seed=6)
+    forecast_date = returns.index[60]
+    baseline = stress.volatility_forecast(
+        returns,
+        model="ewma",
+        as_of=forecast_date,
+        timestamp=TIMESTAMP,
+        window_policy="expanding",
+        min_obs=20,
+        decay=0.94,
+    )
+    tainted = returns.copy(deep=True)
+    tainted.iloc[60] = np.nan
+    tainted.iloc[61] = np.inf
+    tainted.iloc[70] = -np.inf
+    after = stress.volatility_forecast(
+        tainted,
+        model="ewma",
+        as_of=forecast_date,
+        timestamp=TIMESTAMP,
+        window_policy="expanding",
+        min_obs=20,
+        decay=0.94,
+    )
+    assert after.forecast_volatility == baseline.forecast_volatility
+
+
+def test_garch_rejects_samples_smaller_than_parameter_count() -> None:
+    stress = _stress()
+    returns = _returns(n=40, seed=2)
+    as_of = _as_of(returns)
+    combos = (
+        ("zero", "normal", 3),
+        ("constant", "normal", 4),
+        ("zero", "t", 4),
+        ("constant", "t", 5),
+    )
+    for mean, dist, n_params in combos:
+        with pytest.raises(stress.WindowError, match="min_obs"):
+            stress.volatility_forecast(
+                returns,
+                model="garch",
+                as_of=as_of,
+                timestamp=TIMESTAMP,
+                window_policy="expanding",
+                min_obs=n_params - 1,
+                mean=mean,
+                dist=dist,
+            )
+        short = returns.iloc[: n_params - 1]
+        with pytest.raises(stress.WindowError):
+            stress.volatility_forecast(
+                short,
+                model="garch",
+                as_of=_as_of(short),
+                timestamp=TIMESTAMP,
+                window_policy="expanding",
+                min_obs=n_params,
+                mean=mean,
+                dist=dist,
+            )
+
+
+def test_acerbi_tasche_es_handles_ties_at_var() -> None:
+    from quantplex.risk.stress._common import acerbi_tasche_es, quantile_and_es
+
+    losses = np.array([0.0, 1.0, 2.0, 5.0, 5.0, 5.0, 5.0, 9.0], dtype="float64")
+    var, es = quantile_and_es(losses, confidence=0.75)
+    naive = float(np.mean(losses[losses >= var]))
+    coherent = acerbi_tasche_es(losses, confidence=0.75)
+    assert coherent == pytest.approx(7.0)
+    assert es == pytest.approx(coherent)
+    assert naive < coherent
+    assert es >= var
+
+
+def test_multi_step_wealth_floors_at_zero() -> None:
+    from quantplex.risk.stress._fhs import VolatilityFit, simulate_horizon_returns
+
+    index = pd.date_range("2024-01-02", periods=4, freq="B", tz="UTC")
+    fit = VolatilityFit(
+        model="ewma",
+        mean=0.0,
+        forecast_variance=1.0,
+        forecast_volatility=1.0,
+        residuals=np.array([-2.0], dtype="float64"),
+        residual_index=index[:1],
+        filtered_volatility=np.array([1.0], dtype="float64"),
+        converged=True,
+        decay=0.94,
+        omega=None,
+        alpha=None,
+        beta=None,
+        persistence=0.94,
+        warnings=(),
+        n_obs=1,
+        dropped_residuals=0,
+    )
+    compounded = simulate_horizon_returns(fit, seed=1, n_simulations=3, horizon=2)
+    assert np.all(compounded == -1.0)
+    wealth = 1.0 + compounded
+    assert np.all(wealth == 0.0)
+
+
+def test_volatility_forecast_verify_detects_tampering() -> None:
+    stress = _stress()
+    returns = _returns(n=90, seed=8)
+    forecast = stress.volatility_forecast(
+        returns,
+        model="ewma",
+        as_of=_as_of(returns),
+        timestamp=TIMESTAMP,
+        window_policy="expanding",
+        min_obs=20,
+        decay=0.94,
+    )
+    forecast.verify()
+    object.__setattr__(forecast, "_forecast_volatility", forecast.forecast_volatility + 0.01)
+    with pytest.raises(stress.StressError, match="forecast volatility"):
+        forecast.verify()
+    object.__setattr__(
+        forecast, "_forecast_volatility", forecast.diagnostics.loc["fit", "forecast_volatility"]
+    )
+    object.__setattr__(forecast, "_forecast_variance", forecast.forecast_variance + 0.01)
+    with pytest.raises(stress.StressError, match="forecast variance"):
+        forecast.verify()
+    object.__setattr__(forecast, "_forecast_variance", forecast.forecast_volatility**2)
+    object.__setattr__(forecast, "_mean", forecast.mean + 0.01)
+    with pytest.raises(stress.StressError, match="mean"):
+        forecast.verify()
+    object.__setattr__(forecast, "_mean", float(forecast.diagnostics.loc["fit", "mean"]))
+    tampered = forecast.residuals.copy(deep=True)
+    tampered.iloc[0] = tampered.iloc[0] + 1.0
+    object.__setattr__(forecast, "_residuals", tampered)
+    with pytest.raises(stress.StressError, match="residuals"):
+        forecast.verify()
+
+
+def test_ewma_rejects_garch_only_options_and_nonpositive_maxiter() -> None:
+    stress = _stress()
+    returns = _returns(n=80, seed=1)
+    as_of = _as_of(returns)
+    with pytest.raises(stress.ModelError, match="dist"):
+        stress.volatility_forecast(
+            returns,
+            model="ewma",
+            as_of=as_of,
+            timestamp=TIMESTAMP,
+            window_policy="expanding",
+            min_obs=20,
+            decay=0.94,
+            dist="normal",
+        )
+    with pytest.raises(stress.ModelError, match="maxiter"):
+        stress.volatility_forecast(
+            returns,
+            model="ewma",
+            as_of=as_of,
+            timestamp=TIMESTAMP,
+            window_policy="expanding",
+            min_obs=20,
+            decay=0.94,
+            maxiter=10,
+        )
+    with pytest.raises(stress.ModelError, match="maxiter"):
+        stress.volatility_forecast(
+            returns,
+            model="garch",
+            as_of=as_of,
+            timestamp=TIMESTAMP,
+            window_policy="expanding",
+            min_obs=20,
+            maxiter=0,
+        )
 
 
 def test_stress_sources_do_not_read_the_clock() -> None:
