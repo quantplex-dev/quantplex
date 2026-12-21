@@ -21,7 +21,10 @@ from quantplex.risk.derivatives._common import (
     attach_output_record,
     canonical_identifier,
     hash_mapping,
+    library_input_hashes,
     parse_option_type,
+    require_as_of_on_or_after_valuation,
+    require_derivatives_on_missing,
     require_european,
     require_finite_number,
     require_numeric_cell,
@@ -36,7 +39,7 @@ from quantplex.risk.derivatives.errors import DerivativesError
 from quantplex.risk.derivatives.greeks import analytic_greeks
 from quantplex.risk.schema.errors import SchemaError
 from quantplex.risk.schema.provenance import hash_table
-from quantplex.risk.schema.tables import ColumnSpec, TableSpec, Unit, check_on_missing
+from quantplex.risk.schema.tables import ColumnSpec, TableSpec, Unit
 
 REVALUATION_SPEC = TableSpec(
     name="european_revaluation_grid",
@@ -89,8 +92,8 @@ def apply_shock(
         shocked = base * (1.0 + shock)
     else:
         shocked = base + shock
-    if shocked <= 0.0:
-        raise ValueError(f"shocked {label} must be positive")
+    if not math.isfinite(shocked) or shocked <= 0.0:
+        raise ValueError(f"shocked {label} must be positive and finite")
     return shocked
 
 
@@ -144,7 +147,7 @@ def revaluation_grid(
     ``spot_shock_mode`` and ``vol_shock_mode`` are required. ``relative``
     applies ``level * (1 + shock)``. ``absolute`` applies ``level + shock``.
     """
-    policy = check_on_missing(on_missing)
+    policy = require_derivatives_on_missing(on_missing)
     require_european(exercise_style)
     kind = parse_option_type(option_type)
     if not identifier:
@@ -194,10 +197,12 @@ def revaluation_grid(
         "contract": hash_mapping(
             {
                 "identifier": contract_id,
+                "option_type": kind,
                 "spot": spot_value,
                 "strike": strike_value,
                 "volatility": vol,
                 "time_to_expiry": tenor,
+                "contract_multiplier": multiplier,
             }
         ),
     }
@@ -205,6 +210,8 @@ def revaluation_grid(
         parameters,
         extra={
             "conventions": parameters.get("conventions", CONVENTIONS),
+            "option_type": kind,
+            "contract_multiplier": multiplier,
             "risk_free_rate": rate,
             "dividend_yield": dividend,
             "borrow_cost": borrow,
@@ -263,7 +270,10 @@ def revaluation_grid_option_contracts(
     and shock grids are required. A non-European ``exercise_style`` raises
     ``NotImplementedError``.
     """
-    policy = check_on_missing(on_missing)
+    policy = require_derivatives_on_missing(on_missing)
+    require_as_of_on_or_after_valuation(as_of=as_of, valuation_date=valuation_date)
+    if contracts.empty:
+        raise DerivativesError("contracts must be non-empty")
     rate = require_finite_number(risk_free_rate, label="risk_free_rate")
     dividend = require_finite_number(dividend_yield, label="dividend_yield")
     borrow = require_finite_number(borrow_cost, label="borrow_cost")
@@ -276,15 +286,17 @@ def revaluation_grid_option_contracts(
     identifiers = [str(label) for label in frozen.index]
     market_spots = frozen["spot"]
     market_vols = frozen["volatility"]
-    hashes = dict(input_hashes or {})
-    hashes.setdefault("contracts", hash_table(frozen))
-    hashes["spot_shocks"] = _hash_sequence("spot_shocks", spots)
-    hashes["vol_shocks"] = _hash_sequence("vol_shocks", vols)
+    market_hash = None
     if market is not None:
         aligned_market = align_market_table(market, identifiers, on_missing=policy)
         market_spots = aligned_market["spot"]
         market_vols = aligned_market["volatility"]
-        hashes["market"] = hash_table(aligned_market)
+        market_hash = hash_table(aligned_market)
+    hashes = library_input_hashes(
+        input_hashes, contracts_hash=hash_table(frozen), market_hash=market_hash
+    )
+    hashes["spot_shocks"] = _hash_sequence("spot_shocks", spots)
+    hashes["vol_shocks"] = _hash_sequence("vol_shocks", vols)
     rows: list[dict[str, object]] = []
     labels: list[str] = []
     for identifier in identifiers:
@@ -434,7 +446,7 @@ def _grid_rows(
             )
             shocked_price = shocked_model * contract_multiplier
             pnl_full = shocked_price - base_price
-            label = f"{contract_identifier}|spot_shock={spot_shock:.16g}|vol_shock={vol_shock:.16g}"
+            label = f"{contract_identifier}|spot_shock={spot_shock!r}|vol_shock={vol_shock!r}"
             labels.append(label)
             rows.append(
                 {

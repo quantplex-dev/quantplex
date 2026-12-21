@@ -99,8 +99,9 @@ def test_good_slice_passes_butterfly() -> None:
     assert float(row["min_g"]) >= 0.0
     k = 0.0
     analytic = derivatives.svi_durrleman_g(k, **GOOD_SLICE)
-    grid_row = result.grid.loc[f"{SYNTHETIC_TICKER}|k={k:.16g}"]
+    grid_row = result.grid.loc[f"{SYNTHETIC_TICKER}|k={k!r}"]
     assert float(grid_row["g"]) == pytest.approx(analytic, abs=1e-15)
+    assert math.isnan(float(row["offending_k"]))
 
 
 def test_calendar_arbitrage_flags_surface_that_passes_slice_checks() -> None:
@@ -144,6 +145,7 @@ def test_calendar_arbitrage_flags_surface_that_passes_slice_checks() -> None:
     assert float(summary["min_dw"]) < 0.0
     assert float(summary["t_short"]) == pytest.approx(0.25)
     assert float(summary["t_long"]) == pytest.approx(1.0)
+    assert math.isnan(float(summary["offending_k_butterfly"]))
     _schema().verify_run_record(surface.summary)
     _schema().verify_run_record(surface.calendar_grid)
 
@@ -317,3 +319,192 @@ def test_surface_aligns_slices_by_identifier() -> None:
     assert float(first.summary.loc["surface", "min_dw"]) == pytest.approx(
         float(second.summary.loc["surface", "min_dw"])
     )
+    assert math.isnan(float(first.summary.loc["surface", "offending_k_calendar"]))
+    assert math.isnan(float(first.summary.loc["surface", "t_short"]))
+    assert math.isnan(float(first.summary.loc["surface", "t_long"]))
+
+
+def test_zero_sigma_at_k_equals_m_is_handled() -> None:
+    derivatives = _deriv()
+    with pytest.raises(ValueError, match="undefined"):
+        derivatives.svi_derivatives(0.0, a=0.04, b=0.1, rho=-0.3, m=0.0, sigma=0.0)
+    with pytest.raises(ValueError, match="undefined"):
+        derivatives.svi_durrleman_g(0.0, a=0.04, b=0.1, rho=-0.3, m=0.0, sigma=0.0)
+    result = derivatives.validate_svi_slice(
+        **_slice_kwargs(a=0.04, b=0.1, rho=-0.3, m=0.0, sigma=0.0, k_grid=(0.0, 0.1))
+    )
+    row = result.summary.loc[SYNTHETIC_TICKER]
+    assert bool(row["butterfly_pass"]) is False
+    assert math.isnan(float(row["min_g"]))
+    assert float(row["offending_k"]) == 0.0
+    grid_row = result.grid.loc[f"{SYNTHETIC_TICKER}|k={0.0!r}"]
+    assert math.isnan(float(grid_row["w_prime"]))
+    assert math.isnan(float(grid_row["g"]))
+    assert bool(grid_row["butterfly_ok"]) is False
+
+
+def test_partial_non_positive_variance_sets_missing_min_g() -> None:
+    derivatives = _deriv()
+    result = derivatives.validate_svi_slice(
+        **_slice_kwargs(
+            a=-0.01,
+            b=0.2,
+            rho=0.0,
+            m=0.0,
+            sigma=0.01,
+            k_grid=(-0.5, 0.0, 0.5),
+        )
+    )
+    row = result.summary.loc[SYNTHETIC_TICKER]
+    assert bool(row["butterfly_pass"]) is False
+    assert math.isnan(float(row["min_g"]))
+    assert float(row["offending_k"]) == 0.0
+    assert float(result.grid.loc[f"{SYNTHETIC_TICKER}|k={0.0!r}", "total_variance"]) <= 0.0
+    assert float(result.grid.loc[f"{SYNTHETIC_TICKER}|k={(-0.5)!r}", "total_variance"]) > 0.0
+
+
+def test_empty_slices_and_quotes_raise() -> None:
+    derivatives = _deriv()
+    pd = pytest.importorskip("pandas")
+    slices = pd.DataFrame(
+        {
+            "identifier_kind": pd.Series(dtype="object"),
+            "time_to_expiry": pd.Series(dtype="float64"),
+            "a": pd.Series(dtype="float64"),
+            "b": pd.Series(dtype="float64"),
+            "rho": pd.Series(dtype="float64"),
+            "m": pd.Series(dtype="float64"),
+            "sigma": pd.Series(dtype="float64"),
+        },
+        index=pd.Index([], name="identifier"),
+    )
+    with pytest.raises(derivatives.DerivativesError, match="slices must be non-empty"):
+        derivatives.validate_svi_surface(
+            slices,
+            k_grid=K_GRID,
+            timestamp=TIMESTAMP,
+            parameters=PARAMETERS,
+            as_of=AS_OF,
+        )
+    quotes = pd.DataFrame(
+        {
+            "identifier_kind": pd.Series(dtype="object"),
+            "log_moneyness": pd.Series(dtype="float64"),
+            "time_to_expiry": pd.Series(dtype="float64"),
+            "implied_volatility": pd.Series(dtype="float64"),
+        },
+        index=pd.Index([], name="identifier"),
+    )
+    with pytest.raises(derivatives.DerivativesError, match="quotes must be non-empty"):
+        derivatives.calibrate_svi(
+            quotes,
+            k_grid=K_GRID,
+            seed=7,
+            n_starts=2,
+            timestamp=TIMESTAMP,
+            parameters=PARAMETERS,
+            as_of=AS_OF,
+        )
+
+
+def test_adjacent_k_grid_labels_do_not_collide() -> None:
+    derivatives = _deriv()
+    first = 0.1
+    second = math.nextafter(0.1, 1.0)
+    result = derivatives.validate_svi_slice(**_slice_kwargs(k_grid=(first, second)))
+    assert len(result.grid) == 2
+    assert f"{SYNTHETIC_TICKER}|k={first!r}" in result.grid.index
+    assert f"{SYNTHETIC_TICKER}|k={second!r}" in result.grid.index
+
+
+def test_calibration_requires_distinct_log_moneyness() -> None:
+    derivatives = _deriv()
+    pd = pytest.importorskip("pandas")
+    quotes = pd.DataFrame(
+        {
+            "identifier_kind": ["TICKER"] * 5,
+            "log_moneyness": [0.0] * 5,
+            "time_to_expiry": [1.0] * 5,
+            "implied_volatility": [0.2] * 5,
+        },
+        index=pd.Index([f"Q{index:02d}" for index in range(5)], name="identifier"),
+    )
+    with pytest.raises(derivatives.DerivativesError, match="distinct log_moneyness"):
+        derivatives.calibrate_svi(
+            quotes,
+            k_grid=K_GRID,
+            seed=7,
+            n_starts=2,
+            timestamp=TIMESTAMP,
+            parameters=PARAMETERS,
+            as_of=AS_OF,
+        )
+
+
+def test_raw_bounds_min_variance_outside_domain() -> None:
+    derivatives = _deriv()
+    negative_b = derivatives.raw_svi_bounds(a=0.04, b=-0.1, rho=-0.3, m=0.0, sigma=0.2)
+    assert negative_b["bound_b"] is False
+    assert negative_b["bound_min_variance"] is False
+    wide_rho = derivatives.raw_svi_bounds(a=0.04, b=0.1, rho=1.5, m=0.0, sigma=0.2)
+    assert wide_rho["bound_rho"] is False
+    assert wide_rho["bound_min_variance"] is False
+    negative_sigma = derivatives.raw_svi_bounds(a=0.04, b=0.1, rho=-0.3, m=0.0, sigma=-0.2)
+    assert negative_sigma["bound_sigma"] is False
+    assert negative_sigma["raw_bounds_pass"] is False
+    expected = 0.04 + 0.1 * 0.2 * math.sqrt(1.0 - 0.09)
+    assert negative_sigma["bound_min_variance"] is (expected >= 0.0)
+
+
+def test_negative_seed_and_bool_parameter_seed_are_rejected() -> None:
+    derivatives = _deriv()
+    quotes = _quote_frame()
+    with pytest.raises(ValueError, match="seed"):
+        derivatives.calibrate_svi(
+            quotes,
+            k_grid=K_GRID,
+            seed=-1,
+            n_starts=2,
+            timestamp=TIMESTAMP,
+            parameters=PARAMETERS,
+            as_of=AS_OF,
+        )
+    with pytest.raises(derivatives.DerivativesError, match="seed"):
+        derivatives.calibrate_svi(
+            quotes,
+            k_grid=K_GRID,
+            seed=1,
+            n_starts=2,
+            timestamp=TIMESTAMP,
+            parameters={"conventions": "quantplex.risk.derivatives.v1", "seed": True},
+            as_of=AS_OF,
+        )
+
+
+def test_calibration_is_invariant_to_quote_row_order() -> None:
+    derivatives = _deriv()
+    quotes = _quote_frame()
+    reversed_quotes = quotes.iloc[::-1]
+    first = derivatives.calibrate_svi(
+        quotes,
+        k_grid=K_GRID,
+        seed=7,
+        n_starts=4,
+        timestamp=TIMESTAMP,
+        parameters=PARAMETERS,
+        as_of=AS_OF,
+    )
+    second = derivatives.calibrate_svi(
+        reversed_quotes,
+        k_grid=K_GRID,
+        seed=7,
+        n_starts=4,
+        timestamp=TIMESTAMP,
+        parameters=PARAMETERS,
+        as_of=AS_OF,
+    )
+    assert first.fitted["a"].tolist() == second.fitted["a"].tolist()
+    assert first.fitted["b"].tolist() == second.fitted["b"].tolist()
+    assert first.fitted["rho"].tolist() == second.fitted["rho"].tolist()
+    assert first.fitted["m"].tolist() == second.fitted["m"].tolist()
+    assert first.fitted["sigma"].tolist() == second.fitted["sigma"].tolist()

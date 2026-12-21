@@ -50,8 +50,8 @@ def revaluation_results() -> dict[str, float]:
         as_of=AS_OF,
     )
     spot_vol = grid.loc["QPXA|spot_shock=-0.2|vol_shock=0.1"]
-    spot_only = grid.loc["QPXA|spot_shock=-0.2|vol_shock=0"]
-    vol_only = grid.loc["QPXA|spot_shock=0|vol_shock=0.1"]
+    spot_only = grid.loc["QPXA|spot_shock=-0.2|vol_shock=0.0"]
+    vol_only = grid.loc["QPXA|spot_shock=0.0|vol_shock=0.1"]
     return {
         "base_price": float(spot_only["base_price"]),
         "spot_only_full": float(spot_only["pnl_full"]),

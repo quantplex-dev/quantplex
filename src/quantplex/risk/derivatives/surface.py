@@ -22,6 +22,7 @@ from quantplex.risk.derivatives._common import (
     attach_output_record,
     canonical_identifier,
     hash_mapping,
+    require_derivatives_on_missing,
     require_finite_number,
     require_numeric_cell,
     require_parameters,
@@ -31,7 +32,7 @@ from quantplex.risk.derivatives._common import (
 from quantplex.risk.derivatives.errors import DerivativesError
 from quantplex.risk.schema.errors import IdentifierError, MissingDataError, SchemaError
 from quantplex.risk.schema.provenance import hash_table
-from quantplex.risk.schema.tables import ColumnSpec, TableSpec, Unit, check_on_missing, copy_frame
+from quantplex.risk.schema.tables import ColumnSpec, TableSpec, Unit, copy_frame
 
 _RHO_LIMIT = 1.0 - 1e-12
 _SIGMA_FLOOR = 1e-8
@@ -95,8 +96,8 @@ SVI_BUTTERFLY_GRID_SPEC = TableSpec(
         ColumnSpec("time_to_expiry", "float64", False, Unit.YEAR_FRACTION),
         ColumnSpec("k", "float64", False, Unit.LOG_MONEYNESS),
         ColumnSpec("total_variance", "float64", False, Unit.TOTAL_VARIANCE),
-        ColumnSpec("w_prime", "float64", False, Unit.TOTAL_VARIANCE),
-        ColumnSpec("w_second", "float64", False, Unit.TOTAL_VARIANCE),
+        ColumnSpec("w_prime", "float64", True, Unit.TOTAL_VARIANCE),
+        ColumnSpec("w_second", "float64", True, Unit.TOTAL_VARIANCE),
         ColumnSpec("g", "float64", True, Unit.DURRLEMAN_G),
         ColumnSpec("butterfly_ok", "bool", False, Unit.FLAG),
     ),
@@ -245,7 +246,10 @@ def svi_derivatives(
     """Return ``(w, w', w'')`` for raw SVI at log-moneyness ``k``."""
     k_value = require_finite_number(k, label="k")
     params = _require_svi_parameters(a=a, b=b, rho=rho, m=m, sigma=sigma, strict_domain=False)
-    return _derivatives(k_value, **params)
+    derivatives = _derivatives(k_value, **params)
+    if derivatives is None:
+        raise ValueError("SVI derivatives are undefined when sigma is 0 and k equals m")
+    return derivatives
 
 
 def svi_durrleman_g(
@@ -260,7 +264,10 @@ def svi_durrleman_g(
     """Return Durrleman's ``g(k)`` from the analytical SVI derivatives."""
     k_value = require_finite_number(k, label="k")
     params = _require_svi_parameters(a=a, b=b, rho=rho, m=m, sigma=sigma, strict_domain=False)
-    w, w_prime, w_second = _derivatives(k_value, **params)
+    derivatives = _derivatives(k_value, **params)
+    if derivatives is None:
+        raise ValueError("Durrleman's g(k) is undefined when sigma is 0 and k equals m")
+    w, w_prime, w_second = derivatives
     value = _g(k_value, w, w_prime, w_second)
     if value is None:
         raise ValueError("Durrleman's g(k) requires positive total variance")
@@ -284,10 +291,13 @@ def raw_svi_bounds(
     bound_b = params["b"] >= 0.0
     bound_rho = abs(params["rho"]) < 1.0
     bound_sigma = params["sigma"] > 0.0
-    min_variance = params["a"] + params["b"] * params["sigma"] * math.sqrt(
-        max(0.0, 1.0 - params["rho"] * params["rho"])
-    )
-    bound_min_variance = min_variance >= 0.0
+    if params["b"] < 0.0 or abs(params["rho"]) > 1.0:
+        bound_min_variance = False
+    else:
+        min_variance = params["a"] + params["b"] * abs(params["sigma"]) * math.sqrt(
+            max(0.0, 1.0 - params["rho"] * params["rho"])
+        )
+        bound_min_variance = min_variance >= 0.0
     return {
         "bound_b": bound_b,
         "bound_rho": bound_rho,
@@ -315,7 +325,7 @@ def validate_svi_slice(
     on_missing: str = "raise",
 ) -> SviSliceDiagnostics:
     """Validate one SVI slice. This function does not calibrate."""
-    policy = check_on_missing(on_missing)
+    policy = require_derivatives_on_missing(on_missing)
     slice_id = _require_label(identifier, identifier_kind)
     tenor = require_positive_number(time_to_expiry, label="time_to_expiry")
     params = _require_svi_parameters(a=a, b=b, rho=rho, m=m, sigma=sigma, strict_domain=False)
@@ -332,7 +342,7 @@ def validate_svi_slice(
         **params,
         **bounds,
         "min_g": float("nan") if min_g is None else min_g,
-        "offending_k": float("nan") if offending_k is None else offending_k,
+        "offending_k": (float("nan") if butterfly_pass or offending_k is None else offending_k),
         "butterfly_pass": butterfly_pass,
     }
     recorded = _surface_parameters(
@@ -356,7 +366,7 @@ def validate_svi_slice(
         parameters=recorded,
         input_hashes=hashes,
         as_of=as_of,
-        on_missing="propagate" if min_g is None else policy,
+        on_missing=policy,
     )
     grid_table = _attach_table(
         pd.DataFrame(grid_rows, index=pd.Index(grid_labels, name="identifier")),
@@ -365,11 +375,7 @@ def validate_svi_slice(
         parameters=recorded,
         input_hashes=hashes,
         as_of=as_of,
-        on_missing=(
-            "propagate"
-            if any(row["g"] is None or _is_nan(row["g"]) for row in grid_rows)
-            else policy
-        ),
+        on_missing=policy,
     )
     return SviSliceDiagnostics(summary=summary, grid=grid_table)
 
@@ -389,7 +395,9 @@ def validate_svi_surface(
     Slices align by identifier and are ordered by ``time_to_expiry`` for the
     calendar check. ``k_grid`` is required.
     """
-    policy = check_on_missing(on_missing)
+    policy = require_derivatives_on_missing(on_missing)
+    if slices.empty:
+        raise DerivativesError("slices must be non-empty")
     grid = require_k_grid(k_grid)
     frozen = _canonicalize_slices(slices, on_missing=policy)
     hashes = dict(input_hashes or {})
@@ -436,13 +444,17 @@ def calibrate_svi(
     no unseeded randomness. Fitted parameters are then passed through the
     same raw-bound, butterfly, and calendar checks as ``validate_svi_surface``.
     """
-    policy = check_on_missing(on_missing)
+    policy = require_derivatives_on_missing(on_missing)
+    if quotes.empty:
+        raise DerivativesError("quotes must be non-empty")
     grid = require_k_grid(k_grid)
     seed_value = _require_seed(seed)
     starts_count = _require_n_starts(n_starts)
     frozen = _canonicalize_quotes(quotes, on_missing=policy)
-    if "seed" in parameters and parameters["seed"] != seed_value:
-        raise DerivativesError("parameters['seed'] must match the explicit seed")
+    if "seed" in parameters:
+        recorded_seed = parameters["seed"]
+        if isinstance(recorded_seed, bool) or recorded_seed != seed_value:
+            raise DerivativesError("parameters['seed'] must match the explicit seed")
     hashes = dict(input_hashes or {})
     hashes.setdefault("quotes", hash_table(frozen))
     hashes["k_grid"] = _hash_sequence("k_grid", grid)
@@ -473,10 +485,11 @@ def calibrate_svi(
     slice_rows: list[dict[str, object]] = []
     slice_labels: list[str] = []
     for slice_number, tenor in enumerate(sorted(grouped), start=1):
-        quotes_for_slice = grouped[tenor]
-        if len(quotes_for_slice) < 5:
+        quotes_for_slice = sorted(grouped[tenor], key=lambda item: (item[0], item[2]))
+        if len({item[0] for item in quotes_for_slice}) < 5:
             raise DerivativesError(
-                f"SVI calibration needs at least 5 quotes at time_to_expiry {tenor}"
+                "SVI calibration needs at least 5 distinct log_moneyness values "
+                f"at time_to_expiry {tenor}"
             )
         slice_id = f"SVI{slice_number}"
         k_values = [item[0] for item in quotes_for_slice]
@@ -626,7 +639,7 @@ def _diagnose_surface(
     surface_offending_k: float | None = None
     raw_pass = True
     butterfly_pass = True
-    missing_g = False
+    undefined_butterfly = False
     for identifier in identifiers:
         tenor = require_positive_number(
             frozen.at[identifier, "time_to_expiry"], label="time_to_expiry"
@@ -650,8 +663,10 @@ def _diagnose_surface(
         butterfly_rows.extend(grid_rows)
         butterfly_labels.extend(grid_labels)
         if min_g is None:
-            missing_g = True
-        elif surface_min_g is None or min_g < surface_min_g:
+            if not undefined_butterfly:
+                surface_offending_k = offending_k
+            undefined_butterfly = True
+        elif not undefined_butterfly and (surface_min_g is None or min_g < surface_min_g):
             surface_min_g = min_g
             surface_offending_k = offending_k
         butterfly_pass = butterfly_pass and slice_butterfly
@@ -661,7 +676,9 @@ def _diagnose_surface(
                 **params,
                 **bounds,
                 "min_g": float("nan") if min_g is None else min_g,
-                "offending_k": float("nan") if offending_k is None else offending_k,
+                "offending_k": (
+                    float("nan") if slice_butterfly or offending_k is None else offending_k
+                ),
                 "butterfly_pass": slice_butterfly,
             }
         )
@@ -694,7 +711,7 @@ def _diagnose_surface(
                 offending_k_calendar = k_value
                 t_short_off = t_short
                 t_long_off = t_long
-            label = f"k={k_value:.16g}|T={t_short:.16g}|T={t_long:.16g}"
+            label = f"k={k_value!r}|T={t_short!r}|T={t_long!r}"
             calendar_labels.append(label)
             calendar_rows.append(
                 {
@@ -726,19 +743,17 @@ def _diagnose_surface(
         "raw_bounds_pass": raw_pass,
         "butterfly_pass": butterfly_pass,
         "calendar_pass": calendar_pass,
-        "min_g": float("nan") if surface_min_g is None else surface_min_g,
+        "min_g": float("nan") if undefined_butterfly or surface_min_g is None else surface_min_g,
         "min_dw": float("nan") if min_dw is None else min_dw,
         "offending_k_butterfly": (
-            float("nan") if surface_offending_k is None else surface_offending_k
+            float("nan") if butterfly_pass or surface_offending_k is None else surface_offending_k
         ),
         "offending_k_calendar": (
-            float("nan") if offending_k_calendar is None else offending_k_calendar
+            float("nan") if calendar_pass or offending_k_calendar is None else offending_k_calendar
         ),
-        "t_short": float("nan") if t_short_off is None else t_short_off,
-        "t_long": float("nan") if t_long_off is None else t_long_off,
+        "t_short": float("nan") if calendar_pass or t_short_off is None else t_short_off,
+        "t_long": float("nan") if calendar_pass or t_long_off is None else t_long_off,
     }
-    missing_summary = missing_g or min_dw is None
-    policy = "propagate" if missing_summary or missing_g else on_missing
     slices_table = _attach_table(
         pd.DataFrame(slice_rows, index=pd.Index(identifiers, name="identifier")),
         SVI_SLICE_SUMMARY_SPEC,
@@ -746,7 +761,7 @@ def _diagnose_surface(
         parameters=parameters,
         input_hashes=input_hashes,
         as_of=as_of,
-        on_missing="propagate" if missing_g else on_missing,
+        on_missing=on_missing,
     )
     butterfly_table = _attach_table(
         pd.DataFrame(butterfly_rows, index=pd.Index(butterfly_labels, name="identifier")),
@@ -755,9 +770,7 @@ def _diagnose_surface(
         parameters=parameters,
         input_hashes=input_hashes,
         as_of=as_of,
-        on_missing="propagate"
-        if any(row["g"] is None or _is_nan(row["g"]) for row in butterfly_rows)
-        else on_missing,
+        on_missing=on_missing,
     )
     calendar_table = _attach_table(
         pd.DataFrame(calendar_rows, index=pd.Index(calendar_labels, name="identifier")),
@@ -775,7 +788,7 @@ def _diagnose_surface(
         parameters=parameters,
         input_hashes=input_hashes,
         as_of=as_of,
-        on_missing=policy,
+        on_missing=on_missing,
     )
     return SviSurfaceDiagnostics(
         summary=summary,
@@ -796,6 +809,7 @@ def _butterfly_rows(
     labels: list[str] = []
     min_g: float | None = None
     offending_k: float | None = None
+    undefined_k: float | None = None
     butterfly_pass = True
     payload = {
         "a": params["a"],
@@ -805,15 +819,25 @@ def _butterfly_rows(
         "sigma": params["sigma"],
     }
     for k_value in k_grid:
-        w, w_prime, w_second = _derivatives(k_value, **payload)
-        g_value = _g(k_value, w, w_prime, w_second)
+        derivatives = _derivatives(k_value, **payload)
+        if derivatives is None:
+            w = _w(k_value, **payload)
+            w_prime = float("nan")
+            w_second = float("nan")
+            g_value = None
+        else:
+            w, w_prime, w_second = derivatives
+            g_value = _g(k_value, w, w_prime, w_second)
         ok = g_value is not None and g_value >= -_BUTTERFLY_TOL
         if not ok:
             butterfly_pass = False
-        if g_value is not None and (min_g is None or g_value < min_g):
+        if g_value is None:
+            if undefined_k is None:
+                undefined_k = k_value
+        elif min_g is None or g_value < min_g:
             min_g = g_value
             offending_k = k_value
-        label = f"{slice_identifier}|k={k_value:.16g}"
+        label = f"{slice_identifier}|k={k_value!r}"
         labels.append(label)
         rows.append(
             {
@@ -827,6 +851,10 @@ def _butterfly_rows(
                 "butterfly_ok": ok,
             }
         )
+    if undefined_k is not None:
+        return rows, labels, None, undefined_k, False
+    if butterfly_pass:
+        return rows, labels, min_g, None, True
     return rows, labels, min_g, offending_k, butterfly_pass
 
 
@@ -935,9 +963,11 @@ def _w(k: float, *, a: float, b: float, rho: float, m: float, sigma: float) -> f
 
 def _derivatives(
     k: float, *, a: float, b: float, rho: float, m: float, sigma: float
-) -> tuple[float, float, float]:
+) -> tuple[float, float, float] | None:
     x = k - m
     depth = math.sqrt(x * x + sigma * sigma)
+    if depth == 0.0:
+        return None
     w = a + b * (rho * x + depth)
     w_prime = b * (rho + x / depth)
     w_second = b * sigma * sigma / (depth**3)
@@ -992,7 +1022,7 @@ def _canonicalize_slices(table: pd.DataFrame, *, on_missing: str) -> pd.DataFram
         labels.append(_require_label(identifier, kind))
     copied.index = pd.Index(labels, name="identifier")
     frozen = SVI_SLICES_SPEC.validate(copied, on_missing=on_missing)
-    policy = check_on_missing(on_missing)
+    policy = require_derivatives_on_missing(on_missing)
     for identifier in frozen.index:
         for column in ("time_to_expiry", "a", "b", "rho", "m", "sigma"):
             value = require_numeric_cell(
@@ -1015,7 +1045,7 @@ def _canonicalize_quotes(table: pd.DataFrame, *, on_missing: str) -> pd.DataFram
         labels.append(_require_label(identifier, kind))
     copied.index = pd.Index(labels, name="identifier")
     frozen = SVI_QUOTES_SPEC.validate(copied, on_missing=on_missing)
-    policy = check_on_missing(on_missing)
+    policy = require_derivatives_on_missing(on_missing)
     for identifier in frozen.index:
         k_value = require_numeric_cell(
             frozen.at[identifier, "log_moneyness"], label="log_moneyness", on_missing=policy
@@ -1074,6 +1104,8 @@ def _surface_parameters(
 def _require_seed(value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise TypeError("seed must be an int")
+    if value < 0:
+        raise ValueError("seed must be non-negative")
     return int(value)
 
 
@@ -1112,7 +1144,3 @@ def _attach_table(
 def _hash_sequence(name: str, values: Sequence[float]) -> str:
     frame = pd.DataFrame({name: list(values)})
     return hash_table(frame)
-
-
-def _is_nan(value: object) -> bool:
-    return isinstance(value, float) and math.isnan(value)

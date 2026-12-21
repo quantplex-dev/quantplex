@@ -59,7 +59,7 @@ def test_grid_reproduces_direct_bsm_repricing() -> None:
         shocked_spot = 100.0 * (1.0 + spot_shock)
         for vol_shock in SCALAR["vol_shocks"]:
             shocked_vol = 0.20 + vol_shock
-            label = f"QPXA|spot_shock={spot_shock:.16g}|vol_shock={vol_shock:.16g}"
+            label = f"QPXA|spot_shock={spot_shock!r}|vol_shock={vol_shock!r}"
             direct = derivatives.european_price(
                 option_type="call",
                 exercise_style="european",
@@ -100,7 +100,7 @@ def test_absolute_spot_and_relative_vol_modes() -> None:
             "vol_shock_mode": "relative",
         }
     )
-    row = grid.loc["QPXA|spot_shock=-10|vol_shock=0.25"]
+    row = grid.loc["QPXA|spot_shock=-10.0|vol_shock=0.25"]
     assert row["shocked_spot"] == pytest.approx(90.0)
     assert row["shocked_volatility"] == pytest.approx(0.25)
     direct = derivatives.european_price(
@@ -156,7 +156,7 @@ def test_delta_and_delta_gamma_are_reported() -> None:
         rho_scale="1.00",
         theta_period="year",
     )
-    row = grid.loc["QPXA|spot_shock=-0.2|vol_shock=0"]
+    row = grid.loc["QPXA|spot_shock=-0.2|vol_shock=0.0"]
     d_spot = -20.0
     assert row["delta"] == pytest.approx(greeks.delta)
     assert row["gamma"] == pytest.approx(greeks.gamma)
@@ -164,7 +164,7 @@ def test_delta_and_delta_gamma_are_reported() -> None:
     assert row["pnl_delta_gamma"] == pytest.approx(
         greeks.delta * d_spot + 0.5 * greeks.gamma * d_spot * d_spot
     )
-    vol_only = grid.loc["QPXA|spot_shock=0|vol_shock=0.1"]
+    vol_only = grid.loc["QPXA|spot_shock=0.0|vol_shock=0.1"]
     assert vol_only["pnl_delta"] == pytest.approx(0.0)
     assert vol_only["pnl_delta_gamma"] == pytest.approx(0.0)
     assert vol_only["pnl_full"] != pytest.approx(0.0)
@@ -262,7 +262,7 @@ def test_table_grid_matches_direct_repricing() -> None:
             shocked_spot = float(row["spot"]) * (1.0 + spot_shock)
             for vol_shock in (0.0, 0.05):
                 shocked_vol = float(row["volatility"]) + vol_shock
-                label = f"{identifier}|spot_shock={spot_shock:.16g}|vol_shock={vol_shock:.16g}"
+                label = f"{identifier}|spot_shock={spot_shock!r}|vol_shock={vol_shock!r}"
                 direct = derivatives.european_price(
                     option_type=row["option_type"],
                     exercise_style="european",
@@ -344,3 +344,118 @@ def test_revaluation_public_names_stay_read_only() -> None:
         lowered = name.lower()
         assert not any(token in lowered for token in blocked), name
     assert math.isfinite(1.0)
+
+
+def test_run_record_includes_option_type_and_multiplier() -> None:
+    derivatives = _deriv()
+    schema = __import__("quantplex.risk.schema", fromlist=["schema"])
+    call = derivatives.revaluation_grid(**SCALAR)
+    put = derivatives.revaluation_grid(**{**SCALAR, "option_type": "put"})
+    scaled = derivatives.revaluation_grid(**{**SCALAR, "contract_multiplier": 100.0})
+    call_record = schema.verify_run_record(call)
+    put_record = schema.verify_run_record(put)
+    scaled_record = schema.verify_run_record(scaled)
+    assert call_record.parameters["option_type"] == "call"
+    assert put_record.parameters["option_type"] == "put"
+    assert call_record.parameters["contract_multiplier"] == 1.0
+    assert scaled_record.parameters["contract_multiplier"] == 100.0
+    assert call_record.input_hashes["contract"] != put_record.input_hashes["contract"]
+    assert call_record.input_hashes["contract"] != scaled_record.input_hashes["contract"]
+    assert dict(call_record.parameters) != dict(put_record.parameters)
+    assert dict(call_record.parameters) != dict(scaled_record.parameters)
+
+
+def test_empty_contracts_table_raises() -> None:
+    derivatives = _deriv()
+    frame = option_contracts_frame().iloc[0:0]
+    with pytest.raises(derivatives.DerivativesError, match="contracts must be non-empty"):
+        derivatives.revaluation_grid_option_contracts(
+            frame,
+            valuation_date=VALUATION_DATE,
+            risk_free_rate=0.05,
+            dividend_yield=0.01,
+            borrow_cost=0.0,
+            day_count="ACT/365",
+            calendar=None,
+            spot_shocks=(0.0,),
+            vol_shocks=(0.0,),
+            spot_shock_mode="relative",
+            vol_shock_mode="absolute",
+            timestamp=TIMESTAMP,
+            parameters=PARAMETERS,
+            as_of=AS_OF,
+        )
+
+
+def test_adjacent_float_shock_labels_do_not_collide() -> None:
+    derivatives = _deriv()
+    first = 0.1
+    second = math.nextafter(0.1, 1.0)
+    grid = derivatives.revaluation_grid(
+        **{**SCALAR, "spot_shocks": (first, second), "vol_shocks": (0.0,)}
+    )
+    assert len(grid) == 2
+    assert f"QPXA|spot_shock={first!r}|vol_shock={0.0!r}" in grid.index
+    assert f"QPXA|spot_shock={second!r}|vol_shock={0.0!r}" in grid.index
+
+
+def test_overflow_shock_raises() -> None:
+    derivatives = _deriv()
+    with pytest.raises(ValueError, match="shocked spot"):
+        derivatives.revaluation_grid(
+            **{
+                **SCALAR,
+                "spot": 1e308,
+                "spot_shocks": (1.0,),
+                "vol_shocks": (0.0,),
+                "spot_shock_mode": "relative",
+            }
+        )
+
+
+def test_table_absolute_vol_matches_direct_model_price() -> None:
+    derivatives = _deriv()
+    from quantplex.dates import year_fraction
+    from quantplex.risk.derivatives.bsm import model_price
+
+    grid = derivatives.revaluation_grid_option_contracts(
+        option_contracts_frame(),
+        valuation_date=VALUATION_DATE,
+        risk_free_rate=0.05,
+        dividend_yield=0.01,
+        borrow_cost=0.0,
+        day_count="ACT/365",
+        calendar=None,
+        spot_shocks=(-0.1, 0.0),
+        vol_shocks=(0.0, 0.05),
+        spot_shock_mode="relative",
+        vol_shock_mode="absolute",
+        timestamp=TIMESTAMP,
+        parameters=PARAMETERS,
+        as_of=AS_OF,
+    )
+    contracts = option_contracts_frame()
+    for identifier, row in contracts.iterrows():
+        tenor = year_fraction(
+            VALUATION_DATE,
+            date.fromisoformat(str(row["expiry"])),
+            day_count="ACT/365",
+            calendar=None,
+        )
+        for spot_shock in (-0.1, 0.0):
+            shocked_spot = float(row["spot"]) * (1.0 + spot_shock)
+            for vol_shock in (0.0, 0.05):
+                shocked_vol = float(row["volatility"]) + vol_shock
+                label = f"{identifier}|spot_shock={spot_shock!r}|vol_shock={vol_shock!r}"
+                model = model_price(
+                    option_type=row["option_type"],
+                    spot=shocked_spot,
+                    strike=float(row["strike"]),
+                    volatility=shocked_vol,
+                    risk_free_rate=0.05,
+                    dividend_yield=0.01,
+                    borrow_cost=0.0,
+                    time_to_expiry=tenor,
+                )
+                expected = model * float(row["contract_multiplier"])
+                assert grid.loc[label, "shocked_price"] == pytest.approx(expected, abs=1e-12)

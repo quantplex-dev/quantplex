@@ -147,9 +147,9 @@ Raw parameter bounds are reported separately:
 * `b >= 0`
 * `|rho| < 1`
 * `sigma > 0`
-* `a + b * sigma * sqrt(1 - rho^2) >= 0`
+* `a + b * abs(sigma) * sqrt(1 - rho^2) >= 0` when `b >= 0` and `|rho| <= 1`
 
-Those bounds are necessary and not sufficient.
+Those bounds are necessary and not sufficient. When `b < 0` or `|rho| > 1`, total variance is unbounded below, so the minimum-variance flag is false.
 
 Butterfly arbitrage uses Durrleman's condition. With total variance `w(k)` and the analytical derivatives `w'(k)` and `w''(k)`,
 
@@ -157,9 +157,9 @@ Butterfly arbitrage uses Durrleman's condition. With total variance `w(k)` and t
 g(k) = \left(1 - \frac{k w'(k)}{2 w(k)}\right)^2 - \frac{w'(k)^2}{4}\left(\frac{1}{w(k)} + \frac{1}{4}\right) + \frac{w''(k)}{2}.
 \]
 
-The slice passes when `g(k) >= 0` on every point of the explicit `k` grid. The report includes `min_g` and the offending `k`. A slice can pass the raw bounds and still fail this check.
+The slice passes when `g(k) >= 0` on every point of the explicit `k` grid. If `w(k) <= 0` or the derivatives are undefined, that grid point fails and `min_g` is missing. The offending `k` is recorded only when the butterfly check fails. A slice can pass the raw bounds and still fail this check.
 
-Calendar arbitrage requires total variance `w(k, T)` to be non-decreasing in `T` at each `k` across maturity slices sorted by `time_to_expiry`. The report includes the minimum cross-slice `dw` and the offending `(k, T_short, T_long)` triple. Each slice can pass the raw bounds and the butterfly check while the surface still fails the calendar check.
+Calendar arbitrage requires total variance `w(k, T)` to be non-decreasing in `T` at each `k` across maturity slices sorted by `time_to_expiry`. The report includes the minimum cross-slice `dw`. The offending `(k, T_short, T_long)` triple is recorded only when the calendar check fails. Each slice can pass the raw bounds and the butterfly check while the surface still fails the calendar check.
 
 (derivatives-calibration)=
 ## Diagnostic SVI calibration
