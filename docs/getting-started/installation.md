@@ -21,7 +21,7 @@ pip install quantplex
 
 QuantPlex requires Python 3.11 or later. The package declares no runtime dependencies. pandas and NumPy are not required to import it, or to import `quantplex.risk`.
 
-The read-only risk framework is the `risk` extra. Table contracts and the factor-model bundle live in `quantplex.risk.schema` and require that extra ({ref}`conventions-schema`). Flat-file adapters live in `quantplex.risk.adapters`. Declarative YAML limits live in `quantplex.risk.policy`. Exposure and other calculations are not in this release ({ref}`conventions-layers`).
+The read-only risk framework is the `risk` extra. Table contracts and the factor-model bundle live in `quantplex.risk.schema` and require that extra ({ref}`conventions-schema`). Flat-file adapters live in `quantplex.risk.adapters`. Declarative YAML limits and read-only policy monitoring live in `quantplex.risk.policy`. Exposure and other calculations are not in this release ({ref}`conventions-layers`).
 
 ```bash
 pip install "quantplex[risk]"

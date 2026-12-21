@@ -16,6 +16,7 @@ EXAMPLES = ROOT / "examples"
 PITFALL = EXAMPLES / "pitfalls" / "sharpe_missing_data.py"
 UNITS_PITFALL = EXAMPLES / "pitfalls" / "percent_vs_decimal_units.py"
 YAML_PITFALL = EXAMPLES / "pitfalls" / "yaml_11_footguns.py"
+WHIPSAW_PITFALL = EXAMPLES / "pitfalls" / "policy_reentry_whipsaw.py"
 PAGE = ROOT / "docs" / "chapters" / "risk-adjusted-performance.md"
 UNITS_PAGE = ROOT / "docs" / "chapters" / "factor-model.md"
 YAML_PAGE = ROOT / "docs" / "chapters" / "policy.md"
@@ -69,6 +70,13 @@ def test_examples_run() -> None:
             except (ImportError, ValueError):
                 yaml_found = False
             if not yaml_found:
+                continue
+        if script.name == "policy_reentry_whipsaw.py":
+            try:
+                pandas_found = importlib.util.find_spec("pandas") is not None
+            except (ImportError, ValueError):
+                pandas_found = False
+            if not pandas_found:
                 continue
         runpy.run_path(str(script), run_name="__main__")
 
@@ -150,6 +158,46 @@ def test_yaml_11_footguns_naive_result() -> None:
         assert "1:30" in str(rejected["sexagesimal"])
         assert "5%" in str(rejected["percent"])
         assert "duplicate key" in str(rejected["duplicate"])
+
+
+def test_policy_reentry_whipsaw_naive_result() -> None:
+    _require_example_stack()
+    results = _load_example(WHIPSAW_PITFALL, "policy_reentry_whipsaw").naive_results()
+    assert results["navs"] == [100.0, 95.0, 95.1, 94.9, 95.2, 94.8]
+    assert results["naive_statuses"] == [
+        "active",
+        "halted",
+        "active",
+        "halted",
+        "active",
+        "halted",
+    ]
+    assert results["naive_transitions"] == 5
+    if results["risk_extra"]:
+        assert results["naive_policy_statuses"] == results["naive_statuses"]
+        assert results["policy_statuses"] == [
+            "active",
+            "halted",
+            "cooldown",
+            "cooldown",
+            "cooldown",
+            "cooldown",
+        ]
+        assert results["policy_transitions"] == 2
+
+
+def test_whipsaw_pitfall_page_quotes_the_example() -> None:
+    text = YAML_PAGE.read_text(encoding="utf-8")
+    assert "(policy-reentry-whipsaw)=" in text
+    for snippet in (
+        "examples/pitfalls/policy_reentry_whipsaw.py",
+        "naive statuses: active, halted, active, halted, active, halted",
+        "naive transitions: 5",
+        "policy statuses: active, halted, cooldown, cooldown, cooldown, cooldown",
+        "policy transitions: 2",
+        "(nav - hwm) / hwm",
+    ):
+        assert snippet in text, snippet
 
 
 def test_yaml_pitfall_page_quotes_the_example() -> None:

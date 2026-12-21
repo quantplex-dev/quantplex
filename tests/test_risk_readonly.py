@@ -175,6 +175,39 @@ def test_package_source_does_not_import_allocation_solvers() -> None:
     assert offenders == []
 
 
+def test_policy_evaluation_symbols_stay_read_only() -> None:
+    from quantplex.risk._optional import risk_extra_installed
+
+    if not risk_extra_installed():
+        return
+    import quantplex.risk.policy as policy
+
+    blocked = ("optimize", "rebalance", "allocate", "build_portfolio", "target_weight")
+    evaluation = {
+        "evaluate_policy",
+        "evaluate_drawdown_tiers",
+        "evaluate_stop_losses",
+        "evaluate_reentry_status",
+        "evaluate_concentration",
+        "high_water_mark",
+        "current_drawdown",
+        "PolicyEvaluation",
+        "PolicyState",
+    }
+    assert evaluation <= set(policy.__all__)
+    for name in policy.__all__:
+        lowered = name.lower()
+        assert not any(token in lowered for token in blocked), name
+        assert lowered not in {"order", "orders"}
+        assert "target_weight" not in lowered
+    for name in evaluation:
+        assert not name.lower().startswith("build")
+        value = getattr(policy, name)
+        doc = getattr(value, "__doc__", "") or ""
+        assert "target weight" not in doc.lower()
+        assert "generate order" not in doc.lower()
+
+
 def test_resolved_risk_tree_has_no_allocation_solvers() -> None:
     closure = _runtime_closure()
     assert closure.isdisjoint(FORBIDDEN_DISTRIBUTIONS)
