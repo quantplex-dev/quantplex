@@ -8,7 +8,7 @@ import quantplex as qpx
 (drawdown-status)=
 ## Status
 
-quantplex 0.0.2 has no drawdown function.
+quantplex 0.0.2 has no book-core drawdown function. Policy monitoring in `quantplex.risk.policy` reports the signed drawdown `(nav - hwm) / hwm` from a NAV history. That monitoring path is not a book-core `max_drawdown` function.
 
 (drawdown-planned)=
 ## Planned for 0.1.0
